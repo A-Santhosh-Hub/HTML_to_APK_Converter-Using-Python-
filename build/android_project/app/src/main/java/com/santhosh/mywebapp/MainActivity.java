@@ -316,42 +316,108 @@ public class MainActivity extends AppCompatActivity {
      */
     private boolean openExternalScheme(String url) {
         Log.d(TAG, "openExternalScheme: " + url);
-        try {
-            // Try Intent.parseUri — handles intent: and complex deep links
-            Intent intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (intent.resolveActivity(getPackageManager()) != null) {
-                startActivity(intent);
-                return true;
-            }
-            // App not installed — check for Play Store fallback
-            String fallback = intent.getStringExtra("browser_fallback_url");
-            if (fallback != null && !fallback.isEmpty()) {
-                webView.loadUrl(fallback);
-                return true;
-            }
-            // Plain ACTION_VIEW as last resort
-            Intent view = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
-            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (view.resolveActivity(getPackageManager()) != null) {
-                startActivity(view);
-            } else {
-                Toast.makeText(this,
-                    "No app found to open: " + url.split("\\?")[0],
-                    Toast.LENGTH_LONG).show();
-            }
-            return true;
-        } catch (Exception e) {
-            Log.e(TAG, "openExternalScheme error", e);
+
+        // Strategy: NEVER use resolveActivity() — on Android 11+ it returns null
+        // even when the target app IS installed, unless declared in <queries>.
+        // Instead: always call startActivity() directly and catch ActivityNotFoundException.
+
+        // Step 1: Try whatsapp:// specially — use ACTION_VIEW with the wa.me fallback
+        if (url.startsWith("whatsapp://")) {
+            // Try native WhatsApp intent first
             try {
-                Intent vi = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
-                vi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(vi);
-            } catch (Exception ex) {
-                Toast.makeText(this, "Cannot open: " + url, Toast.LENGTH_SHORT).show();
+                Intent wa = new Intent(Intent.ACTION_VIEW);
+                wa.setData(android.net.Uri.parse(url));
+                wa.setPackage("com.whatsapp");
+                wa.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(wa);
+                return true;
+            } catch (Exception e1) {
+                // Try WhatsApp Business
+                try {
+                    Intent wab = new Intent(Intent.ACTION_VIEW);
+                    wab.setData(android.net.Uri.parse(url));
+                    wab.setPackage("com.whatsapp.w4b");
+                    wab.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(wab);
+                    return true;
+                } catch (Exception e2) {
+                    // Try without specifying package (shows chooser)
+                    try {
+                        Intent waAny = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+                        waAny.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(waAny);
+                        return true;
+                    } catch (Exception e3) {
+                        Log.e(TAG, "WhatsApp not found", e3);
+                        Toast.makeText(this, "WhatsApp not installed", Toast.LENGTH_SHORT).show();
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Step 2: UPI — always works via ACTION_VIEW, all UPI apps respond to upi://
+        if (url.startsWith("upi://")) {
+            try {
+                Intent upi = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+                upi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(upi);
+            } catch (Exception e) {
+                Toast.makeText(this, "No UPI app found", Toast.LENGTH_SHORT).show();
             }
             return true;
         }
+
+        // Step 3: tel: — phone dialer
+        if (url.startsWith("tel:")) {
+            try {
+                Intent tel = new Intent(Intent.ACTION_DIAL, android.net.Uri.parse(url));
+                tel.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(tel);
+            } catch (Exception e) {
+                Toast.makeText(this, "No phone app found", Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        }
+
+        // Step 4: mailto: — email app
+        if (url.startsWith("mailto:")) {
+            try {
+                Intent mail = new Intent(Intent.ACTION_SENDTO, android.net.Uri.parse(url));
+                mail.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(mail);
+            } catch (Exception e) {
+                Toast.makeText(this, "No email app found", Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        }
+
+        // Step 5: intent: scheme — parse and launch
+        if (url.startsWith("intent:")) {
+            try {
+                Intent parsed = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(parsed);
+            } catch (Exception e) {
+                Log.e(TAG, "intent: scheme failed", e);
+            }
+            return true;
+        }
+
+        // Step 6: All other custom schemes (tg://, market://, geo://, etc.)
+        try {
+            Intent generic = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+            generic.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(generic);
+        } catch (android.content.ActivityNotFoundException e) {
+            String scheme = url.contains("://") ? url.split("://")[0] : url;
+            Toast.makeText(this,
+                "No app found for: " + scheme + "://",
+                Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Log.e(TAG, "openExternalScheme generic failed", e);
+        }
+        return true;
     }
 
     // =========================================================
