@@ -148,20 +148,41 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
-                // blob: URLs cannot be navigated to — intercept via JS evaluation
+
+                // blob: — cannot navigate, intercept via JS
                 if (url.startsWith("blob:")) {
                     interceptBlobDownload(url);
                     return true;
                 }
-                return false; // load everything else inside the WebView
+
+                // Custom URI schemes: whatsapp://, upi://, tel:, mailto:, tg:, intent: etc.
+                // Hand off to Android OS to open the correct app.
+                if (!url.startsWith("http://") && !url.startsWith("https://")
+                        && !url.startsWith("file://") && !url.startsWith("data:")
+                        && !url.startsWith("javascript:")) {
+                    return openExternalScheme(url);
+                }
+
+                // Normal http/https — load inside WebView
+                return false;
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                // Inject bridge.js after every page load
                 if (bridgeJs != null && !bridgeJs.isEmpty()) {
                     view.evaluateJavascript(bridgeJs, null);
                 }
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request,
+                                        android.webkit.WebResourceError error) {
+                // Suppress ERR_UNKNOWN_URL_SCHEME — already handled by openExternalScheme
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    int code = error.getErrorCode();
+                    if (code == ERROR_UNKNOWN || code == -10) return;
+                }
+                super.onReceivedError(view, request, error);
             }
         });
 
@@ -281,6 +302,55 @@ public class MainActivity extends AppCompatActivity {
                 android.view.WindowManager.LayoutParams.MATCH_PARENT,
                 (int)(getResources().getDisplayMetrics().heightPixels * 0.92)
             );
+        }
+    }
+
+    // =========================================================
+    // External URI scheme handler
+    // whatsapp://, upi://, tel:, mailto:, tg:, intent:, market:, etc.
+    // =========================================================
+
+    /**
+     * Fire an Android Intent for any non-http URI scheme.
+     * Makes whatsapp://, upi://, tel:, mailto:, tg: etc. all open correctly.
+     */
+    private boolean openExternalScheme(String url) {
+        Log.d(TAG, "openExternalScheme: " + url);
+        try {
+            // Try Intent.parseUri — handles intent: and complex deep links
+            Intent intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (intent.resolveActivity(getPackageManager()) != null) {
+                startActivity(intent);
+                return true;
+            }
+            // App not installed — check for Play Store fallback
+            String fallback = intent.getStringExtra("browser_fallback_url");
+            if (fallback != null && !fallback.isEmpty()) {
+                webView.loadUrl(fallback);
+                return true;
+            }
+            // Plain ACTION_VIEW as last resort
+            Intent view = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (view.resolveActivity(getPackageManager()) != null) {
+                startActivity(view);
+            } else {
+                Toast.makeText(this,
+                    "No app found to open: " + url.split("\\?")[0],
+                    Toast.LENGTH_LONG).show();
+            }
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "openExternalScheme error", e);
+            try {
+                Intent vi = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+                vi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(vi);
+            } catch (Exception ex) {
+                Toast.makeText(this, "Cannot open: " + url, Toast.LENGTH_SHORT).show();
+            }
+            return true;
         }
     }
 
