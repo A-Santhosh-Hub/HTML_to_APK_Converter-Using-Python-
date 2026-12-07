@@ -4,13 +4,26 @@ Developed by SANTHOSH A
 
 Turn a static website or a single HTML file into an installable Android debug APK. The builder packages your pages, styles, scripts, images, and other web assets in an Android WebView.
 
-## Quick start
+## Open the desktop app
 
-1. Put your site's files in `input_project/`. The default start page is `input_project/index.html`.
-2. Double-click `run_converter.bat` on Windows or run `bash run_converter.sh` on Linux or macOS. The wizard asks for the app name, package ID, and version.
-3. Find the APK at `output/app.apk`. Install it on a connected Android device with `adb install output/app.apk`.
+1. On Windows, double-click `Open Converter.vbs` in File Explorer. It opens the Python desktop window through Windows Script Host. On macOS or Linux, run `python3 desktop.py`.
+2. Choose a built website folder or a single HTML file. Review the app name, package ID, version, and output location.
+3. Click **Build APK** and follow the live output in **Build log**. When the APK is ready, click **Open output** to find it. **Open log file** opens the complete log, including Gradle output and errors.
 
-APK builds require Python 3.10 or newer, JDK 17, Android SDK Platform 34, and Build Tools 34.0.0. Set `JAVA_HOME` to your JDK 17 directory if a different Java version is on your path. Set `ANDROID_HOME` if the SDK is installed in a custom location. Gradle downloads dependencies on the first build.
+**Build tools** lets you choose the JDK and Android SDK locations if automatic detection needs help. **Advanced options** includes the start page, icon, orientation, offline mode, device permissions, and single-page app routing. To generate an Android Studio project, select it under **Build type**.
+
+If Windows Script Host or VBScript is unavailable on your PC, double-click `run_converter.bat` for the same desktop app. Windows may briefly show a console for the batch file. You can also start the window directly with `pythonw.exe desktop.py`.
+
+The desktop app uses Tkinter, which comes with the standard Windows Python installer when Tcl/Tk support is selected. Install Python 3.10 or newer. On Linux, some distributions provide Tkinter separately, for example as `python3-tk`.
+
+Detailed desktop logs are saved as `logs/desktop_*.log` after successful and failed builds. Build-tool preferences are saved in your local user configuration folder.
+
+APK builds require JDK 17, Android SDK Platform 34, and Build Tools 34.0.0. Set `JAVA_HOME` or `ANDROID_HOME` if you use the command line and the tools live outside the default locations. Gradle downloads dependencies on the first build.
+
+## Build from the terminal
+
+Put your website in `input_project/` with `index.html` as its start page. Run `run_converter.bat --interactive` on Windows or `bash run_converter.sh` on macOS or Linux to open the terminal wizard. The default APK is `output/app.apk`. Install it on a connected device with `adb install output/app.apk`.
+
 
 ## Build without prompts
 

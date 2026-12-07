@@ -840,7 +840,10 @@ def compile_apk(project_dir: Path, dest: Path) -> bool:
     cmd.extend(["--no-daemon", "--no-watch-fs", "assembleDebug", "--stacktrace"])
     log.info("   Running: " + " ".join(cmd))
     try:
-        result = subprocess.run(cmd, cwd=project_dir, env=env, timeout=600)
+        # Desktop builds pipe stdout. Keep Gradle's command window hidden on Windows.
+        flags = subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" and not sys.stdout.isatty() else 0
+        streams = {"stdout": sys.stdout, "stderr": sys.stderr} if flags else {}
+        result = subprocess.run(cmd, cwd=project_dir, env=env, timeout=600, creationflags=flags, **streams)
         if result.returncode != 0:
             log.error("   Gradle build FAILED.")
             return False
