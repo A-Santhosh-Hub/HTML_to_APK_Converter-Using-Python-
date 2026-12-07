@@ -1,0 +1,65 @@
+2026-12-07 20:43:12,105 [INFO] Input   : D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\input_project\index.html
+2026-12-07 20:43:12,105 [INFO] App     : My Web App
+2026-12-07 20:43:12,106 [INFO] Package : com.santhosh.mywebapp
+2026-12-07 20:43:12,106 [INFO] Version : 1.0
+2026-12-07 20:43:12,106 [INFO] 
+2026-12-07 20:43:12,106 [INFO] === STEP 1: Analyzing HTML file ===
+2026-12-07 20:43:12,110 [INFO] Detected features:
+2026-12-07 20:43:12,110 [INFO]    internet               no
+2026-12-07 20:43:12,110 [INFO]    images                 no
+2026-12-07 20:43:12,111 [INFO]    iframe                 no
+2026-12-07 20:43:12,111 [INFO]    external_links         no
+2026-12-07 20:43:12,111 [INFO]    local_storage          YES
+2026-12-07 20:43:12,111 [INFO]    drag_drop              YES
+2026-12-07 20:43:12,112 [INFO]    file_chooser           YES
+2026-12-07 20:43:12,112 [INFO]    file_download          no
+2026-12-07 20:43:12,112 [INFO]    live_preview           no
+2026-12-07 20:43:12,112 [INFO]    media                  no
+2026-12-07 20:43:12,112 [INFO]    dark_mode              YES
+2026-12-07 20:43:12,112 [INFO]    clipboard              no
+2026-12-07 20:43:12,244 [INFO] === STEP 3: Building Android project structure ===
+2026-12-07 20:43:12,245 [INFO]    Cleaning previous build directory...
+2026-12-07 20:43:13,057 [DEBUG]    Wrote: app\src\main\java\com\santhosh\mywebapp\MainActivity.java
+2026-12-07 20:43:13,062 [DEBUG]    Wrote: app\src\main\AndroidManifest.xml
+2026-12-07 20:43:13,063 [DEBUG]    Wrote: app\src\main\res\drawable\ic_launcher.xml
+2026-12-07 20:43:13,071 [DEBUG]    Wrote: app\src\main\res\layout\activity_main.xml
+2026-12-07 20:43:13,074 [DEBUG]    Wrote: app\src\main\res\values\styles.xml
+2026-12-07 20:43:13,075 [DEBUG]    Wrote: app\src\main\res\values\colors.xml
+2026-12-07 20:43:13,080 [DEBUG]    Wrote: app\src\main\res\xml\network_security_config.xml
+2026-12-07 20:43:13,085 [DEBUG]    Wrote: app\src\main\res\values\strings.xml
+2026-12-07 20:43:13,105 [DEBUG]    Wrote: app\build.gradle
+2026-12-07 20:43:13,110 [DEBUG]    Wrote: settings.gradle
+2026-12-07 20:43:13,111 [DEBUG]    Wrote: build.gradle
+2026-12-07 20:43:13,112 [DEBUG]    Wrote: gradle.properties
+2026-12-07 20:43:13,112 [DEBUG]    Wrote: app\proguard-rules.pro
+2026-12-07 20:43:13,113 [DEBUG]    Wrote: gradle\wrapper\gradle-wrapper.properties
+2026-12-07 20:43:13,434 [DEBUG]    Wrote: app\src\main\assets\bridge.js
+2026-12-07 20:43:13,434 [INFO]    Copied HTML  -> assets/index.html
+2026-12-07 20:43:13,435 [INFO]    Wrote bridge -> assets/bridge.js
+2026-12-07 20:43:13,435 [INFO]    Android project structure created OK
+2026-12-07 20:43:13,436 [INFO] === STEP 4: Compiling APK ===
+2026-12-07 20:43:13,436 [INFO]    Android SDK: C:\Users\santh\AppData\Local\Android\Sdk
+2026-12-07 20:43:13,436 [INFO]    Running: cmd.exe /d /c .\gradlew.bat assembleDebug --stacktrace
+2026-12-07 20:43:37,842 [INFO] APK -> D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\output\app.apk (5470.9 KB)
+2026-12-07 20:43:37,843 [INFO] 
+2026-12-07 20:43:37,845 [INFO] ==============================================================
+2026-12-07 20:43:37,845 [INFO]   BUILD SUMMARY  —  HTML to APK Builder v4.0
+2026-12-07 20:43:37,845 [INFO] ==============================================================
+2026-12-07 20:43:37,845 [INFO]   Package  : com.santhosh.mywebapp
+2026-12-07 20:43:37,845 [INFO]   App Name : My Web App
+2026-12-07 20:43:37,845 [INFO]   Min SDK  : 24  (Android 7.0+)
+2026-12-07 20:43:37,846 [INFO]   Target   : API 34
+2026-12-07 20:43:37,846 [INFO] 
+2026-12-07 20:43:37,846 [INFO]   Detected capabilities:
+2026-12-07 20:43:37,846 [INFO]     YES  local_storage
+2026-12-07 20:43:37,846 [INFO]     YES  drag_drop
+2026-12-07 20:43:37,846 [INFO]     YES  file_chooser
+2026-12-07 20:43:37,846 [INFO]     YES  dark_mode
+2026-12-07 20:43:37,846 [INFO] 
+2026-12-07 20:43:37,846 [INFO]   APK: D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\output\app.apk
+2026-12-07 20:43:37,847 [INFO]   Install: adb install output/app.apk
+2026-12-07 20:43:37,847 [INFO] 
+2026-12-07 20:43:37,847 [INFO]   Log: D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\logs\build_20261207_204312.log
+2026-12-07 20:43:37,848 [INFO] ==============================================================
+2026-12-07 20:43:37,848 [INFO]   Developed by SANTHOSH A
+2026-12-07 20:43:37,848 [INFO] ==============================================================

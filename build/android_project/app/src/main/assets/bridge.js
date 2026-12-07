@@ -1,106 +1,75 @@
 
-/*
- * bridge.js  —  Android WebView helper
- * Developed by SANTHOSH A
- *
- * Injected into every page after load.
- * Provides:
- *   1. window.open() -> Android.openPreview(html)  (Live Preview)
- *   2. <a download href="blob:..."> -> Android.downloadBase64()
- *   3. <a download href="data:..."> -> Android.downloadBase64()
- */
 (function () {
   'use strict';
+  if (window.top !== window || !window.AndroidNative || window.Android) return;
 
-  /* ── 1. Patch window.open ──────────────────────────────────── */
-  var _origOpen = window.open;
+  var maxBytes = 16 * 1024 * 1024;
+  function send(action, data, name, mime) {
+    window.AndroidNative.postMessage(JSON.stringify({
+      action: action, data: String(data), name: name, mime: mime
+    }));
+  }
 
+  function fetchDownload(url, name) {
+    return fetch(url)
+      .then(function (response) { return response.blob(); })
+      .then(function (blob) {
+        if (blob.size > maxBytes) {
+          Android.showToast('The file is too large');
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function () {
+          send('base64', reader.result, name, blob.type);
+        };
+        reader.onerror = function () { Android.showToast('Could not read the download'); };
+        reader.readAsDataURL(blob);
+      })
+      .catch(function () { Android.showToast('Download failed'); });
+  }
+
+  window.Android = {
+    downloadBase64: function (data, name, mime) {
+      if (/^data:/i.test(data)) {
+        var header = data.split(',', 1)[0];
+        if (!/;base64$/i.test(header)) return fetchDownload(data, name);
+        if (!mime) mime = header.slice(5).split(';', 1)[0];
+      }
+      send('base64', data, name, mime);
+    },
+    downloadText: function (data, name, mime) { send('text', data, name, mime); },
+    openPreview: function (html) { send('preview', html); },
+    showToast: function (message) { send('toast', message); },
+    fetchDownload: fetchDownload
+  };
+
+  var originalOpen = window.open;
   window.open = function (url, target, features) {
-    /* No URL or blank — caller will document.write() into returned window */
-    if (!url || url === '' || url === 'about:blank') {
+    if (!url || url === 'about:blank') {
       var captured = '';
-      var fakeWin = {
+      return {
         document: {
-          write:   function (h) { captured += h; },
-          writeln: function (h) { captured += h + '\n'; },
-          close:   function ()  {
-            if (typeof Android !== 'undefined') {
-              Android.openPreview(captured);
-            }
-          }
+          write: function (html) { captured += html; },
+          writeln: function (html) { captured += html + '\n'; },
+          close: function () { Android.openPreview(captured); }
         },
         close: function () {}
       };
-      return fakeWin;
     }
-
-    /* blob: URL — fetch HTML text and preview it */
-    if (url.indexOf('blob:') === 0) {
-      fetch(url)
-        .then(function (r) { return r.text(); })
-        .then(function (html) {
-          if (typeof Android !== 'undefined') {
-            Android.openPreview(html);
-          }
-        })
-        .catch(function () {
-          _origOpen.call(window, url, target, features);
-        });
+    if (String(url).indexOf('blob:') === 0) {
+      fetch(url).then(function (response) { return response.text(); })
+        .then(function (html) { Android.openPreview(html); })
+        .catch(function () { Android.showToast('Could not open preview'); });
       return null;
     }
-
-    /* Anything else (http / https) — open inside WebView as normal */
-    return _origOpen.call(window, url, target, features);
+    return originalOpen.call(window, url, target, features);
   };
 
-  /* ── 2. Intercept <a download> clicks ─────────────────────── */
-  document.addEventListener('click', function (e) {
-    /* Walk up the DOM to find an <a download> ancestor */
-    var node = e.target;
-    while (node && node.tagName !== 'A') {
-      node = node.parentElement;
-    }
-    if (!node || !node.hasAttribute('download')) return;
-
-    var href  = node.href  || '';
-    var fname = node.getAttribute('download') || 'download';
-    if (!fname || fname.trim() === '') fname = 'download';
-
-    /* blob: href */
-    if (href.indexOf('blob:') === 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      fetch(href)
-        .then(function (r) { return r.blob(); })
-        .then(function (b) {
-          var reader = new FileReader();
-          reader.onload = function () {
-            if (typeof Android !== 'undefined') {
-              Android.downloadBase64(
-                reader.result,
-                fname,
-                b.type || 'application/octet-stream'
-              );
-            }
-          };
-          reader.readAsDataURL(b);
-        })
-        .catch(function (err) {
-          if (typeof Android !== 'undefined') {
-            Android.showToast('Download error: ' + err);
-          }
-        });
-      return;
-    }
-
-    /* data: href */
-    if (href.indexOf('data:') === 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof Android !== 'undefined') {
-        Android.downloadBase64(href, fname, '');
-      }
-    }
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    var node = target.closest && target.closest('a[download]');
+    if (!node || !/^(blob:|data:)/i.test(node.href)) return;
+    event.preventDefault();
+    fetchDownload(node.href, node.getAttribute('download') || 'download');
   }, true);
-
 })();

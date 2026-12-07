@@ -2,207 +2,155 @@ package com.santhosh.mywebapp;
 
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
+import android.os.Process;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
-import java.io.*;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
-/**
- * MainActivity — HTML to APK Builder v3.0
- * Developed by SANTHOSH A
- *
- * Key features:
- *   - Loads index.html from assets via WebView
- *   - Injects bridge.js (assets/bridge.js) after every page load
- *   - AndroidBridge exposes downloadBase64 / downloadText / openPreview / showToast to JS
- *   - DownloadListener handles blob:, data:, and https: downloads
- *   - window.open() is patched in bridge.js -> openPreview() shows a full-screen dialog
- *   - No runtime permission dialogs (all pre-declared in AndroidManifest)
- */
 public class MainActivity extends AppCompatActivity {
-
     private static final String TAG = "APKBuilder";
+    private static final String APP_ORIGIN = "https://appassets.androidplatform.net";
+    private static final String APP_URL = APP_ORIGIN + "/assets/index.html";
+    private static final int PICK_FILE = 1001;
+    private static final int SAVE_FILE = 1002;
+    private static final int MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_BRIDGE_CHARS = MAX_DOWNLOAD_BYTES * 4 / 3 + 4096;
+
+    private final ThreadPoolExecutor downloads = new ThreadPoolExecutor(
+        1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(2)
+    );
     private WebView webView;
-    private ValueCallback<Uri[]> mFilePathCallback;
-    private String bridgeJs = null;   // loaded once from assets/bridge.js
+    private ValueCallback<Uri[]> fileCallback;
+    private byte[] pendingSave;
+    private AlertDialog previewDialog;
+    private AlertDialog downloadDialog;
 
-    // =========================================================
-    // JavaScript -> Java bridge
-    // =========================================================
-    public class AndroidBridge {
-
-        /** Download a base64 data string (or data URI) as a file. */
-        @android.webkit.JavascriptInterface
-        public void downloadBase64(String base64Data, String fileName, String mimeType) {
-            Log.d(TAG, "downloadBase64: " + fileName);
-            try {
-                byte[] bytes;
-                if (base64Data.contains(",")) {
-                    String pure = base64Data.substring(base64Data.indexOf(",") + 1);
-                    bytes = Base64.decode(pure, Base64.DEFAULT);
-                } else {
-                    bytes = Base64.decode(base64Data, Base64.DEFAULT);
-                }
-                saveBytes(bytes, fileName, mimeType);
-            } catch (Exception e) {
-                Log.e(TAG, "downloadBase64 failed", e);
-                showToastOnUi("Download failed: " + e.getMessage());
-            }
-        }
-
-        /** Download a plain UTF-8 text string as a file. */
-        @android.webkit.JavascriptInterface
-        public void downloadText(String text, String fileName, String mimeType) {
-            Log.d(TAG, "downloadText: " + fileName);
-            try {
-                byte[] bytes = text.getBytes("UTF-8");
-                String safeName = (fileName != null && !fileName.isEmpty()) ? fileName : "download.txt";
-                String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "text/plain";
-                saveBytes(bytes, safeName, safeMime);
-            } catch (Exception e) {
-                Log.e(TAG, "downloadText failed", e);
-                showToastOnUi("Download failed: " + e.getMessage());
-            }
-        }
-
-        /** Show a native Android Toast from JavaScript. */
-        @android.webkit.JavascriptInterface
-        public void showToast(String message) {
-            showToastOnUi(message);
-        }
-
-        /** Open an HTML string as a full-screen live preview dialog. */
-        @android.webkit.JavascriptInterface
-        public void openPreview(String htmlContent) {
-            Log.d(TAG, "openPreview: " + (htmlContent != null ? htmlContent.length() : 0) + " chars");
-            final String html = htmlContent;
-            runOnUiThread(new Runnable() {
-                @Override public void run() { showPreviewDialog(html); }
-            });
-        }
-    }
-
-    // =========================================================
-    // onCreate
-    // =========================================================
-    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-
-        // Load bridge.js once from assets
-        bridgeJs = loadAssetText("bridge.js");
-
         webView = findViewById(R.id.webview);
-        WebSettings s = webView.getSettings();
 
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
-        s.setAllowFileAccessFromFileURLs(true);
-        s.setAllowUniversalAccessFromFileURLs(true);
-        s.setMediaPlaybackRequiresUserGesture(false);
-        s.setLoadWithOverviewMode(true);
-        s.setUseWideViewPort(true);
-        s.setSupportZoom(true);
-        s.setBuiltInZoomControls(true);
-        s.setDisplayZoomControls(false);
-        s.setTextZoom(100);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        WebSettings settings = webView.getSettings();
+        configureWebView(settings);
+        settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
 
-        // Dark mode: let the HTML handle its own theming
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-            WebSettingsCompat.setForceDark(s, WebSettingsCompat.FORCE_DARK_OFF);
-        }
+        WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+            .build();
+        boolean injectAfterLoad = installBridge();
 
-        // Attach the JS <-> Java bridge
-        webView.addJavascriptInterface(new AndroidBridge(), "Android");
-
-        // WebViewClient
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                if (isAppOrigin(url)) {
+                    WebResourceResponse response = assetLoader.shouldInterceptRequest(url);
+                    return response != null ? response : new WebResourceResponse(
+                        "text/plain", "UTF-8", 404, "Not Found", Collections.emptyMap(),
+                        new ByteArrayInputStream(new byte[0])
+                    );
+                }
+                return null;
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                String url = request.getUrl().toString();
-
-                // blob: — cannot navigate, intercept via JS
-                if (url.startsWith("blob:")) {
-                    interceptBlobDownload(url);
-                    return true;
+                Uri url = request.getUrl();
+                String scheme = url.getScheme();
+                if ("https".equals(scheme) || "about".equals(scheme)) {
+                    return false;
                 }
-
-                // Custom URI schemes: whatsapp://, upi://, tel:, mailto:, tg:, intent: etc.
-                // Hand off to Android OS to open the correct app.
-                if (!url.startsWith("http://") && !url.startsWith("https://")
-                        && !url.startsWith("file://") && !url.startsWith("data:")
-                        && !url.startsWith("javascript:")) {
-                    return openExternalScheme(url);
+                if (request.isForMainFrame() && request.hasGesture()) {
+                    if ("blob".equals(scheme) && isAppPage(view.getUrl())) {
+                        fetchLocalDownload(url.toString());
+                    } else {
+                        openExternalLink(url);
+                    }
                 }
-
-                // Normal http/https — load inside WebView
-                return false;
+                return true;
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (bridgeJs != null && !bridgeJs.isEmpty()) {
-                    view.evaluateJavascript(bridgeJs, null);
+                if (injectAfterLoad && isAppPage(url) && isAppPage(view.getUrl())) {
+                    try {
+                        view.evaluateJavascript(readBridge(), null);
+                    } catch (IOException e) {
+                        Log.e(TAG, "Could not read the app bridge", e);
+                    }
                 }
-            }
-
-            @Override
-            public void onReceivedError(WebView view, WebResourceRequest request,
-                                        android.webkit.WebResourceError error) {
-                // Suppress ERR_UNKNOWN_URL_SCHEME — already handled by openExternalScheme
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    int code = error.getErrorCode();
-                    if (code == ERROR_UNKNOWN || code == -10) return;
-                }
-                super.onReceivedError(view, request, error);
             }
         });
-
-        // WebChromeClient — file chooser + JS dialogs
         webView.setWebChromeClient(new WebChromeClient() {
-
             @Override
-            public boolean onShowFileChooser(WebView wv,
-                    ValueCallback<Uri[]> filePathCallback,
-                    FileChooserParams fileChooserParams) {
-                if (mFilePathCallback != null) {
-                    mFilePathCallback.onReceiveValue(null);
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (!isAppPage(view.getUrl()) || fileCallback != null) {
+                    callback.onReceiveValue(null);
+                    return true;
                 }
-                mFilePathCallback = filePathCallback;
-                Intent intent = fileChooserParams.createIntent();
+                Intent picker = params.createIntent()
+                    .setAction(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 try {
-                    startActivityForResult(intent, 1001);
-                } catch (Exception e) {
-                    mFilePathCallback = null;
-                    return false;
+                    startActivityForResult(picker, PICK_FILE);
+                    fileCallback = callback;
+                } catch (ActivityNotFoundException | SecurityException e) {
+                    callback.onReceiveValue(null);
+                    toast("File picker unavailable");
                 }
                 return true;
             }
@@ -211,8 +159,8 @@ public class MainActivity extends AppCompatActivity {
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
                     .setMessage(message)
-                    .setPositiveButton("OK", (d, w) -> result.confirm())
-                    .setOnCancelListener(d -> result.cancel())
+                    .setPositiveButton("OK", (dialog, button) -> result.confirm())
+                    .setOnCancelListener(dialog -> result.cancel())
                     .show();
                 return true;
             }
@@ -221,9 +169,9 @@ public class MainActivity extends AppCompatActivity {
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
                     .setMessage(message)
-                    .setPositiveButton("OK",     (d, w) -> result.confirm())
-                    .setNegativeButton("Cancel", (d, w) -> result.cancel())
-                    .setOnCancelListener(d -> result.cancel())
+                    .setPositiveButton("OK", (dialog, button) -> result.confirm())
+                    .setNegativeButton("Cancel", (dialog, button) -> result.cancel())
+                    .setOnCancelListener(dialog -> result.cancel())
                     .show();
                 return true;
             }
@@ -231,400 +179,399 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean onJsPrompt(WebView view, String url, String message,
                                       String defaultValue, JsPromptResult result) {
-                android.widget.EditText input = new android.widget.EditText(MainActivity.this);
+                EditText input = new EditText(MainActivity.this);
                 input.setText(defaultValue);
                 new AlertDialog.Builder(MainActivity.this)
                     .setMessage(message)
                     .setView(input)
-                    .setPositiveButton("OK",     (d, w) -> result.confirm(input.getText().toString()))
-                    .setNegativeButton("Cancel", (d, w) -> result.cancel())
-                    .setOnCancelListener(d -> result.cancel())
+                    .setPositiveButton("OK", (dialog, button) -> result.confirm(input.getText().toString()))
+                    .setNegativeButton("Cancel", (dialog, button) -> result.cancel())
+                    .setOnCancelListener(dialog -> result.cancel())
                     .show();
                 return true;
             }
         });
-
-        // DownloadListener — catches blob:, data:, https: downloads
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
-            Log.d(TAG, "DownloadListener: " + url.substring(0, Math.min(60, url.length())));
-            if (url.startsWith("data:")) {
-                handleDataUriDownload(url, mimeType, contentDisposition);
-            } else if (url.startsWith("blob:")) {
-                interceptBlobDownload(url);
-            } else {
-                downloadUrlInBackground(url, userAgent, mimeType, contentDisposition);
+        webView.setDownloadListener((url, agent, disposition, mime, length) -> {
+            if (url == null) return;
+            if (url.startsWith("https://") && !isAppOrigin(Uri.parse(url))) {
+                confirmHttpsDownload(url, agent, disposition, mime);
+            } else if (isAppPage(webView.getUrl()) &&
+                    (url.startsWith("blob:") || url.startsWith("data:"))) {
+                fetchLocalDownload(url);
             }
         });
-
-        webView.loadUrl("file:///android_asset/index.html");
+        webView.loadUrl(APP_URL);
     }
 
-    // =========================================================
-    // Live Preview dialog
-    // =========================================================
-    private void showPreviewDialog(String htmlContent) {
-        WebView preview = new WebView(this);
-        WebSettings ps = preview.getSettings();
-        ps.setJavaScriptEnabled(true);
-        ps.setDomStorageEnabled(true);
-        ps.setAllowFileAccess(true);
-        ps.setAllowUniversalAccessFromFileURLs(true);
-        ps.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        preview.setWebViewClient(new WebViewClient());
+    private static boolean isAppOrigin(Uri url) {
+        return "https".equals(url.getScheme()) &&
+            "appassets.androidplatform.net".equals(url.getEncodedAuthority());
+    }
 
-        String html = (htmlContent != null && !htmlContent.trim().isEmpty())
-            ? htmlContent : "<html><body><p>Empty preview</p></body></html>";
+    private static boolean isAppPage(String url) {
+        if (url == null) return false;
+        Uri uri = Uri.parse(url);
+        return isAppOrigin(uri) && "/assets/index.html".equals(uri.getEncodedPath());
+    }
 
-        preview.loadDataWithBaseURL(
-            "file:///android_asset/",
-            html,
-            "text/html",
-            "UTF-8",
-            null
-        );
+    // The bundled app and its isolated previews require JavaScript.
+    @SuppressLint("SetJavaScriptEnabled")
+    private static void configureWebView(WebSettings settings) {
+        settings.setJavaScriptEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+    }
 
-        FrameLayout container = new FrameLayout(this);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        );
-        preview.setLayoutParams(lp);
-        container.addView(preview);
-
-        AlertDialog dlg = new AlertDialog.Builder(this)
-            .setTitle("Live Preview")
-            .setView(container)
-            .setPositiveButton("Close", null)
-            .create();
-        dlg.show();
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setLayout(
-                android.view.WindowManager.LayoutParams.MATCH_PARENT,
-                (int)(getResources().getDisplayMetrics().heightPixels * 0.92)
-            );
+    private String readBridge() throws IOException {
+        try (InputStream stream = getAssets().open("bridge.js")) {
+            return new String(readBounded(stream), StandardCharsets.UTF_8);
         }
     }
 
-    // =========================================================
-    // External URI scheme handler
-    // whatsapp://, upi://, tel:, mailto:, tg:, intent:, market:, etc.
-    // =========================================================
-
-    /**
-     * Fire an Android Intent for any non-http URI scheme.
-     * Makes whatsapp://, upi://, tel:, mailto:, tg: etc. all open correctly.
-     */
-    private boolean openExternalScheme(String url) {
-        Log.d(TAG, "openExternalScheme: " + url);
-
-        // Strategy: NEVER use resolveActivity() — on Android 11+ it returns null
-        // even when the target app IS installed, unless declared in <queries>.
-        // Instead: always call startActivity() directly and catch ActivityNotFoundException.
-
-        // Step 1: Try whatsapp:// specially — use ACTION_VIEW with the wa.me fallback
-        if (url.startsWith("whatsapp://")) {
-            // Try native WhatsApp intent first
-            try {
-                Intent wa = new Intent(Intent.ACTION_VIEW);
-                wa.setData(android.net.Uri.parse(url));
-                wa.setPackage("com.whatsapp");
-                wa.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(wa);
-                return true;
-            } catch (Exception e1) {
-                // Try WhatsApp Business
-                try {
-                    Intent wab = new Intent(Intent.ACTION_VIEW);
-                    wab.setData(android.net.Uri.parse(url));
-                    wab.setPackage("com.whatsapp.w4b");
-                    wab.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(wab);
-                    return true;
-                } catch (Exception e2) {
-                    // Try without specifying package (shows chooser)
-                    try {
-                        Intent waAny = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
-                        waAny.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(waAny);
-                        return true;
-                    } catch (Exception e3) {
-                        Log.e(TAG, "WhatsApp not found", e3);
-                        Toast.makeText(this, "WhatsApp not installed", Toast.LENGTH_SHORT).show();
-                        return true;
-                    }
+    @SuppressLint("RequiresFeature")
+    private boolean installBridge() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            return false;
+        }
+        WebViewCompat.addWebMessageListener(webView, "AndroidNative",
+            Collections.singleton(APP_ORIGIN), (view, message, origin, isMainFrame, reply) -> {
+                if (isMainFrame && isAppOrigin(origin) && isAppPage(view.getUrl())) {
+                    handleBridgeMessage(message.getData());
                 }
-            }
-        }
-
-        // Step 2: UPI — always works via ACTION_VIEW, all UPI apps respond to upi://
-        if (url.startsWith("upi://")) {
+            });
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
-                Intent upi = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
-                upi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(upi);
-            } catch (Exception e) {
-                Toast.makeText(this, "No UPI app found", Toast.LENGTH_SHORT).show();
+                WebViewCompat.addDocumentStartJavaScript(
+                    webView, readBridge(), Collections.singleton(APP_ORIGIN)
+                );
+                return false;
+            } catch (IOException e) {
+                Log.e(TAG, "Could not read the app bridge", e);
             }
-            return true;
-        }
-
-        // Step 3: tel: — phone dialer
-        if (url.startsWith("tel:")) {
-            try {
-                Intent tel = new Intent(Intent.ACTION_DIAL, android.net.Uri.parse(url));
-                tel.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(tel);
-            } catch (Exception e) {
-                Toast.makeText(this, "No phone app found", Toast.LENGTH_SHORT).show();
-            }
-            return true;
-        }
-
-        // Step 4: mailto: — email app
-        if (url.startsWith("mailto:")) {
-            try {
-                Intent mail = new Intent(Intent.ACTION_SENDTO, android.net.Uri.parse(url));
-                mail.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(mail);
-            } catch (Exception e) {
-                Toast.makeText(this, "No email app found", Toast.LENGTH_SHORT).show();
-            }
-            return true;
-        }
-
-        // Step 5: intent: scheme — parse and launch
-        if (url.startsWith("intent:")) {
-            try {
-                Intent parsed = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
-                parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(parsed);
-            } catch (Exception e) {
-                Log.e(TAG, "intent: scheme failed", e);
-            }
-            return true;
-        }
-
-        // Step 6: All other custom schemes (tg://, market://, geo://, etc.)
-        try {
-            Intent generic = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
-            generic.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(generic);
-        } catch (android.content.ActivityNotFoundException e) {
-            String scheme = url.contains("://") ? url.split("://")[0] : url;
-            Toast.makeText(this,
-                "No app found for: " + scheme + "://",
-                Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Log.e(TAG, "openExternalScheme generic failed", e);
         }
         return true;
     }
 
-    // =========================================================
-    // Download helpers
-    // =========================================================
-
-    /** Use JS evaluation to fetch a blob: URL and hand bytes to AndroidBridge. */
-    private void interceptBlobDownload(String blobUrl) {
-        String escaped = blobUrl.replace("\\", "\\\\").replace("'", "\\'");
-        String js =
-            "(function(){" +
-            "  fetch('" + escaped + "')" +
-            "    .then(function(r){ return r.blob(); })" +
-            "    .then(function(b){" +
-            "      var rd = new FileReader();" +
-            "      rd.onload = function(){" +
-            "        if(typeof Android!=='undefined')" +
-            "          Android.downloadBase64(rd.result,'download',b.type||'application/octet-stream');" +
-            "      };" +
-            "      rd.readAsDataURL(b);" +
-            "    })" +
-            "    .catch(function(e){ if(typeof Android!=='undefined') Android.showToast('Blob error: '+e); });" +
-            "})();";
-        webView.evaluateJavascript(js, null);
-    }
-
-    private void handleDataUriDownload(String dataUri, String mimeType, String contentDisposition) {
-        new Thread(() -> {
-            try {
-                String[] parts = dataUri.split(",", 2);
-                String header  = parts[0];
-                String body    = parts.length > 1 ? parts[1] : "";
-                String mime    = (mimeType != null && !mimeType.isEmpty()) ? mimeType
-                    : (header.contains(":") ? header.split(":")[1].split(";")[0] : "application/octet-stream");
-                String ext     = extensionForMime(mime);
-                String fname   = extractFilename(contentDisposition, "download" + ext);
-                byte[] bytes;
-                if (header.contains("base64")) {
-                    bytes = Base64.decode(body, Base64.DEFAULT);
-                } else {
-                    bytes = java.net.URLDecoder.decode(body, "UTF-8").getBytes("UTF-8");
-                }
-                saveBytes(bytes, fname, mime);
-            } catch (Exception e) {
-                Log.e(TAG, "data URI download failed", e);
-                showToastOnUi("Download failed: " + e.getMessage());
-            }
-        }).start();
-    }
-
-    private void downloadUrlInBackground(String urlStr, String userAgent, String mimeType, String contentDisposition) {
-        new Thread(() -> {
-            try {
-                URL url = new URL(urlStr);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestProperty("User-Agent", userAgent != null ? userAgent : "Android");
-                conn.connect();
-                String cd   = conn.getHeaderField("Content-Disposition");
-                String ct   = conn.getHeaderField("Content-Type");
-                String mime = (ct != null && !ct.isEmpty()) ? ct.split(";")[0].trim()
-                    : (mimeType != null ? mimeType : "application/octet-stream");
-                String fname = extractFilename(cd != null ? cd : contentDisposition,
-                    "download" + extensionForMime(mime));
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                InputStream is = conn.getInputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
-                is.close();
-                conn.disconnect();
-                saveBytes(baos.toByteArray(), fname, mime);
-            } catch (Exception e) {
-                Log.e(TAG, "URL download failed", e);
-                showToastOnUi("Download failed: " + e.getMessage());
-            }
-        }).start();
-    }
-
-    /**
-     * Save bytes to Downloads folder.
-     * Android 10+ -> MediaStore (Scoped Storage, no permission dialog).
-     * Android 7-9 -> direct file write.
-     */
-    private void saveBytes(byte[] bytes, String fileName, String mimeType) {
+    private void handleBridgeMessage(String message) {
+        if (message == null || message.length() > MAX_BRIDGE_CHARS) {
+            toast("The file is too large");
+            return;
+        }
         try {
-            String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
-            String safeFile = (fileName != null && !fileName.trim().isEmpty()) ? fileName.trim() : "download.bin";
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ContentValues cv = new ContentValues();
-                cv.put(MediaStore.Downloads.DISPLAY_NAME, safeFile);
-                cv.put(MediaStore.Downloads.MIME_TYPE, safeMime);
-                cv.put(MediaStore.Downloads.IS_PENDING, 1);
-                Uri col = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                Uri uri = getContentResolver().insert(col, cv);
-                if (uri != null) {
-                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                        if (os != null) os.write(bytes);
-                    }
-                    cv.clear();
-                    cv.put(MediaStore.Downloads.IS_PENDING, 0);
-                    getContentResolver().update(uri, cv, null, null);
-                    showToastOnUi("Saved to Downloads: " + safeFile);
-                }
-            } else {
-                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                dir.mkdirs();
-                File out = new File(dir, safeFile);
-                try (FileOutputStream fos = new FileOutputStream(out)) {
-                    fos.write(bytes);
-                }
-                showToastOnUi("Saved: " + out.getAbsolutePath());
+            JSONObject request = new JSONObject(message);
+            String data = request.getString("data");
+            switch (request.getString("action")) {
+                case "preview":
+                    if (!isFinishing() && !isDestroyed()) showPreview(data);
+                    break;
+                case "toast":
+                    toast(data.substring(0, Math.min(200, data.length())));
+                    break;
+                case "base64":
+                    queueDownload(() -> {
+                        int comma = data.indexOf(',');
+                        byte[] bytes = Base64.decode(comma >= 0 ? data.substring(comma + 1) : data, Base64.DEFAULT);
+                        saveBytes(bytes, request.optString("name"), request.optString("mime"));
+                    });
+                    break;
+                case "text":
+                    queueDownload(() -> saveBytes(data.getBytes(StandardCharsets.UTF_8),
+                        request.optString("name", "download.txt"), request.optString("mime", "text/plain")));
+                    break;
+                default:
+                    break;
             }
-        } catch (Exception e) {
-            Log.e(TAG, "saveBytes failed", e);
-            showToastOnUi("Save failed: " + e.getMessage());
+        } catch (JSONException e) {
+            Log.w(TAG, "Invalid app bridge message", e);
         }
     }
 
-    // =========================================================
-    // Utility helpers
-    // =========================================================
-
-    private void showToastOnUi(String message) {
-        runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+    private void fetchLocalDownload(String url) {
+        if (url.length() > MAX_BRIDGE_CHARS) {
+            toast("The file is too large");
+            return;
+        }
+        webView.evaluateJavascript("if (window.Android) Android.fetchDownload(" +
+            JSONObject.quote(url) + ");", null);
     }
 
-    /** Read a text file from assets/ into a String. */
-    private String loadAssetText(String assetName) {
-        try (InputStream is = getAssets().open(assetName);
-             BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"))) {
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) {
-                sb.append(line).append('\n');
+    private void showPreview(String html) {
+        if (previewDialog != null) previewDialog.dismiss();
+        WebView preview = new WebView(this);
+        configureWebView(preview.getSettings());
+        preview.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return !"https".equals(request.getUrl().getScheme());
             }
-            return sb.toString();
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to load asset: " + assetName, e);
-            return null;
+        });
+        FrameLayout container = new FrameLayout(this);
+        container.addView(preview, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        previewDialog = new AlertDialog.Builder(this)
+            .setTitle("Live Preview")
+            .setView(container)
+            .setPositiveButton("Close", null)
+            .create();
+        previewDialog.setOnDismissListener(dialog -> {
+            container.removeView(preview);
+            preview.destroy();
+            previewDialog = null;
+        });
+        previewDialog.show();
+        if (previewDialog.getWindow() != null) {
+            previewDialog.getWindow().setLayout(FrameLayout.LayoutParams.MATCH_PARENT,
+                (int) (getResources().getDisplayMetrics().heightPixels * 0.92));
+        }
+        preview.loadData(Base64.encodeToString(html.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP),
+            "text/html; charset=UTF-8", "base64");
+    }
+
+    private void openExternalLink(Uri url) {
+        String scheme = url.getScheme();
+        if (scheme == null) return;
+        String action;
+        switch (scheme) {
+            case "tel":
+                action = Intent.ACTION_DIAL;
+                break;
+            case "mailto":
+                action = Intent.ACTION_SENDTO;
+                break;
+            case "http":
+            case "whatsapp":
+            case "upi":
+            case "tg":
+            case "geo":
+            case "market":
+                action = Intent.ACTION_VIEW;
+                break;
+            default:
+                return;
+        }
+        try {
+            startActivity(new Intent(action, url).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            toast("No app can open this link");
         }
     }
 
-    private String extensionForMime(String mime) {
-        if (mime == null) return ".bin";
-        switch (mime.trim().toLowerCase().split(";")[0].trim()) {
-            case "text/html":              return ".html";
-            case "text/plain":              return ".txt";
-            case "text/css":               return ".css";
-            case "text/javascript":
-            case "application/javascript": return ".js";
-            case "application/json":       return ".json";
-            case "application/pdf":        return ".pdf";
-            case "application/zip":        return ".zip";
-            case "image/png":              return ".png";
-            case "image/jpeg":             return ".jpg";
-            case "image/gif":              return ".gif";
-            case "image/svg+xml":          return ".svg";
-            default:                       return ".bin";
+    private interface Download {
+        void run() throws IOException;
+    }
+
+    private void queueDownload(Download download) {
+        try {
+            downloads.execute(() -> {
+                try {
+                    download.run();
+                } catch (IOException | RuntimeException e) {
+                    Log.w(TAG, "Download failed", e);
+                    toast("Download failed");
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            toast("Please wait for the current downloads");
         }
     }
 
-    private String extractFilename(String contentDisposition, String fallback) {
-        if (contentDisposition != null) {
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("filename\\*?=[\"']?([^\"';\\n]+)[\"']?",
-                         java.util.regex.Pattern.CASE_INSENSITIVE)
-                .matcher(contentDisposition);
-            if (m.find()) return m.group(1).trim();
+    private static byte[] readBounded(InputStream input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            if (count > MAX_DOWNLOAD_BYTES - output.size()) throw new IOException("File too large");
+            output.write(buffer, 0, count);
         }
-        return (fallback != null) ? fallback : "download.bin";
+        return output.toByteArray();
     }
 
-    // =========================================================
-    // File chooser result
-    // =========================================================
+    private void confirmHttpsDownload(String url, String agent, String disposition, String mime) {
+        if (downloadDialog != null || isFinishing() || isDestroyed()) return;
+        String host = Uri.parse(url).getHost();
+        if (host == null) return;
+        downloadDialog = new AlertDialog.Builder(this)
+            .setTitle("Download file?")
+            .setMessage("From " + host)
+            .setPositiveButton("Download", (dialog, button) ->
+                queueDownload(() -> downloadHttps(url, agent, disposition, mime)))
+            .setNegativeButton("Cancel", null)
+            .create();
+        downloadDialog.setOnDismissListener(dialog -> downloadDialog = null);
+        downloadDialog.show();
+    }
+
+    private void downloadHttps(String address, String agent, String disposition, String mime)
+            throws IOException {
+        URL url = new URL(address);
+        for (int redirect = 0; redirect <= 5; redirect++) {
+            if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null ||
+                    "appassets.androidplatform.net".equalsIgnoreCase(url.getHost())) {
+                throw new IOException("Invalid download URL");
+            }
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            try {
+                connection.setConnectTimeout(15000);
+                connection.setReadTimeout(15000);
+                connection.setInstanceFollowRedirects(false);
+                if (agent != null) connection.setRequestProperty("User-Agent", agent);
+                int status = connection.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null) throw new IOException("Download redirect has no location");
+                    url = new URL(url, location);
+                    continue;
+                }
+                if (status < 200 || status >= 300) throw new IOException("HTTP " + status);
+                String responseMime = connection.getContentType();
+                if (responseMime != null) mime = responseMime;
+                String responseDisposition = connection.getHeaderField("Content-Disposition");
+                if (responseDisposition != null) disposition = responseDisposition;
+                try (InputStream input = connection.getInputStream()) {
+                    saveBytes(readBounded(input), URLUtil.guessFileName(url.toString(), disposition, mime), mime);
+                }
+                return;
+            } finally {
+                connection.disconnect();
+            }
+        }
+        throw new IOException("Too many download redirects");
+    }
+
+    private void saveBytes(byte[] bytes, String fileName, String mimeType) throws IOException {
+        if (bytes.length > MAX_DOWNLOAD_BYTES) throw new IOException("File too large");
+        String safeName = fileName.replaceAll("[/\\\\:\\p{Cntrl}]", "_").trim();
+        if (safeName.isEmpty() || ".".equals(safeName) || "..".equals(safeName)) safeName = "download.bin";
+        String mime = mimeType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        String safeMime = mime.matches("[a-z0-9!#$&^_.+\\-]+/[a-z0-9!#$&^_.+\\-]+")
+            ? mime : "application/octet-stream";
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            String title = safeName;
+            runOnUiThread(() -> promptForSave(bytes, title, safeMime));
+            return;
+        }
+        ContentResolver resolver = getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+        values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+        values.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new IOException("Could not create file in Downloads");
+        boolean published = false;
+        try {
+            writeBytes(uri, bytes);
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            published = resolver.update(uri, values, null, null) == 1;
+            if (!published) throw new IOException("Could not publish download");
+        } finally {
+            if (!published) resolver.delete(uri, null, null);
+        }
+        toast("Saved to Downloads: " + safeName);
+    }
+
+    private void promptForSave(byte[] bytes, String name, String mime) {
+        if (isFinishing() || isDestroyed()) return;
+        if (pendingSave != null) {
+            toast("Finish saving the current file first");
+            return;
+        }
+        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mime)
+            .putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(save, SAVE_FILE);
+            pendingSave = bytes;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            toast("File save dialog unavailable");
+        }
+    }
+
+    private void writeBytes(Uri uri, byte[] bytes) throws IOException {
+        try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+            if (output == null) throw new IOException("Could not open the selected file");
+            output.write(bytes);
+        }
+    }
+
+    private boolean grantedDocument(Uri uri, int access) {
+        if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) ||
+                uri.getAuthority() == null) return false;
+        ProviderInfo provider = getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
+        if (provider != null && getPackageName().equals(provider.packageName)) return false;
+        return checkUriPermission(uri, Process.myPid(), Process.myUid(), access)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
     @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == 1001) {
-            if (mFilePathCallback == null) return;
-            Uri[] results = null;
-            if (resultCode == RESULT_OK && data != null) {
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PICK_FILE && fileCallback != null) {
+            ValueCallback<Uri[]> callback = fileCallback;
+            fileCallback = null;
+            ArrayList<Uri> files = new ArrayList<>();
+            if (result == RESULT_OK && data != null && isAppPage(webView.getUrl())) {
                 if (data.getClipData() != null) {
-                    int count = data.getClipData().getItemCount();
-                    results = new Uri[count];
-                    for (int i = 0; i < count; i++) {
-                        results[i] = data.getClipData().getItemAt(i).getUri();
+                    for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                        Uri uri = data.getClipData().getItemAt(i).getUri();
+                        if (grantedDocument(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)) files.add(uri);
                     }
-                } else if (data.getDataString() != null) {
-                    results = new Uri[]{Uri.parse(data.getDataString())};
+                } else if (grantedDocument(data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
+                    files.add(data.getData());
                 }
             }
-            mFilePathCallback.onReceiveValue(results);
-            mFilePathCallback = null;
+            callback.onReceiveValue(files.isEmpty() ? null : files.toArray(new Uri[0]));
+        } else if (request == SAVE_FILE && pendingSave != null) {
+            byte[] bytes = pendingSave;
+            pendingSave = null;
+            if (result == RESULT_OK && data != null) {
+                Uri uri = data.getData();
+                if (grantedDocument(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+                    queueDownload(() -> {
+                        writeBytes(uri, bytes);
+                        toast("File saved");
+                    });
+                } else {
+                    toast("The selected file could not be opened");
+                }
+            }
         }
     }
 
-    // =========================================================
-    // Back button
-    // =========================================================
+    private void toast(String message) {
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
+        if (webView.canGoBack()) webView.goBack();
+        else super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (fileCallback != null) {
+            fileCallback.onReceiveValue(null);
+            fileCallback = null;
         }
+        if (previewDialog != null) previewDialog.dismiss();
+        if (downloadDialog != null) downloadDialog.dismiss();
+        pendingSave = null;
+        downloads.shutdownNow();
+        if (webView.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) webView.getParent()).removeView(webView);
+        }
+        webView.destroy();
+        super.onDestroy();
     }
 }
+

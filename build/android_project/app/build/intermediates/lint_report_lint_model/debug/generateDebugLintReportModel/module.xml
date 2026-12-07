@@ -1,0 +1,19 @@
+<lint-module
+    format="1"
+    dir="D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app"
+    name=":app"
+    type="APP"
+    maven="My Web App:app:"
+    agpVersion="8.2.2"
+    buildFolder="build"
+    bootClassPath="C:\Users\santh\AppData\Local\Android\Sdk\platforms\android-34\android.jar;C:\Users\santh\AppData\Local\Android\Sdk\build-tools\34.0.0\core-lambda-stubs.jar"
+    javaSourceLevel="1.8"
+    compileTarget="android-34"
+    neverShrinking="true">
+  <lintOptions
+      abortOnError="true"
+      absolutePaths="true"
+      checkReleaseBuilds="true"
+      explainIssues="true"/>
+  <variant name="debug"/>
+</lint-module>

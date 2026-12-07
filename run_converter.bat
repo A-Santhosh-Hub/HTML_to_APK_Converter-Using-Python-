@@ -1,4 +1,6 @@
 @echo off
+setlocal
+cd /d "%~dp0" || exit /b 1
 title HTML to APK Builder — Developed by SANTHOSH A
 color 0A
 
@@ -31,13 +33,7 @@ echo  Starting build process...
 echo.
 python converter.py
 
-echo.
-if exist "output\app.apk" (
-    echo  ✅ SUCCESS — APK is ready at:  output\app.apk
-) else (
-    echo  ℹ️  Project generated in build\android_project\
-    echo  Open it in Android Studio to complete the build.
-)
-
+set "converter_status=%errorlevel%"
 echo.
 pause
+exit /b %converter_status%

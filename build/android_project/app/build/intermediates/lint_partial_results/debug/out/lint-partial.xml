@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<incidents format="6" by="lint 8.2.2" type="partial_results">
+    <map id="UnsafeIntentLaunch">
+            <map id="unprotected">
+                <entry
+                    name="com.santhosh.mywebapp.MainActivity"
+                    boolean="true"/>
+            </map>
+    </map>
+    <map id="UnsafeImplicitIntentLaunch">
+    </map>
+    <map id="UnusedResources">
+        <entry
+            name="model"
+            string="color[ic_launcher_background(U)],drawable[ic_launcher(U)],id[webview(U)],layout[activity_main(U)],string[app_name(U)],style[Theme_AppCompat_Light_NoActionBar(R),AppTheme(U)],xml[network_security_config(U)];1^0,6^5;;;"/>
+    </map>
+
+</incidents>

@@ -10,10 +10,13 @@ NEW IN v4.0:
   - All v3.0 fixes retained (no compile errors, downloads, live preview)
 """
 
-import os, sys, re, shutil, subprocess, platform, logging, stat, time
+import json, logging, os, platform, re, shutil, stat, subprocess, sys, tempfile, time
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime
+from html import unescape
 from html.parser import HTMLParser
+from xml.sax.saxutils import escape as xml_escape
 
 # ─────────────────────────────────────────────────────────────────────────────
 # CONFIGURATION
@@ -87,8 +90,8 @@ class HTMLFeatureDetector(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        src  = a.get("src",  "")
-        href = a.get("href", "")
+        src  = a.get("src") or ""
+        href = a.get("href") or ""
 
         if tag == "img":
             self.features["images"] = True
@@ -115,7 +118,7 @@ class HTMLFeatureDetector(HTMLParser):
         elif tag in ("video", "audio"):
             self.features["media"] = True
         elif tag == "input":
-            if a.get("type", "").lower() == "file":
+            if (a.get("type") or "").lower() == "file":
                 self.features["file_chooser"] = True
 
     def _post_scan(self):
@@ -163,110 +166,79 @@ def analyze_html(html_path: Path) -> dict:
 # Writing it as a plain Python string means ZERO Java escape issues.
 # ─────────────────────────────────────────────────────────────────────────────
 BRIDGE_JS = r"""
-/*
- * bridge.js  —  Android WebView helper
- * Developed by SANTHOSH A
- *
- * Injected into every page after load.
- * Provides:
- *   1. window.open() -> Android.openPreview(html)  (Live Preview)
- *   2. <a download href="blob:..."> -> Android.downloadBase64()
- *   3. <a download href="data:..."> -> Android.downloadBase64()
- */
 (function () {
   'use strict';
+  if (window.top !== window || !window.AndroidNative || window.Android) return;
 
-  /* ── 1. Patch window.open ──────────────────────────────────── */
-  var _origOpen = window.open;
+  var maxBytes = 16 * 1024 * 1024;
+  function send(action, data, name, mime) {
+    window.AndroidNative.postMessage(JSON.stringify({
+      action: action, data: String(data), name: name, mime: mime
+    }));
+  }
 
+  function fetchDownload(url, name) {
+    return fetch(url)
+      .then(function (response) { return response.blob(); })
+      .then(function (blob) {
+        if (blob.size > maxBytes) {
+          Android.showToast('The file is too large');
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function () {
+          send('base64', reader.result, name, blob.type);
+        };
+        reader.onerror = function () { Android.showToast('Could not read the download'); };
+        reader.readAsDataURL(blob);
+      })
+      .catch(function () { Android.showToast('Download failed'); });
+  }
+
+  window.Android = {
+    downloadBase64: function (data, name, mime) {
+      if (/^data:/i.test(data)) {
+        var header = data.split(',', 1)[0];
+        if (!/;base64$/i.test(header)) return fetchDownload(data, name);
+        if (!mime) mime = header.slice(5).split(';', 1)[0];
+      }
+      send('base64', data, name, mime);
+    },
+    downloadText: function (data, name, mime) { send('text', data, name, mime); },
+    openPreview: function (html) { send('preview', html); },
+    showToast: function (message) { send('toast', message); },
+    fetchDownload: fetchDownload
+  };
+
+  var originalOpen = window.open;
   window.open = function (url, target, features) {
-    /* No URL or blank — caller will document.write() into returned window */
-    if (!url || url === '' || url === 'about:blank') {
+    if (!url || url === 'about:blank') {
       var captured = '';
-      var fakeWin = {
+      return {
         document: {
-          write:   function (h) { captured += h; },
-          writeln: function (h) { captured += h + '\n'; },
-          close:   function ()  {
-            if (typeof Android !== 'undefined') {
-              Android.openPreview(captured);
-            }
-          }
+          write: function (html) { captured += html; },
+          writeln: function (html) { captured += html + '\n'; },
+          close: function () { Android.openPreview(captured); }
         },
         close: function () {}
       };
-      return fakeWin;
     }
-
-    /* blob: URL — fetch HTML text and preview it */
-    if (url.indexOf('blob:') === 0) {
-      fetch(url)
-        .then(function (r) { return r.text(); })
-        .then(function (html) {
-          if (typeof Android !== 'undefined') {
-            Android.openPreview(html);
-          }
-        })
-        .catch(function () {
-          _origOpen.call(window, url, target, features);
-        });
+    if (String(url).indexOf('blob:') === 0) {
+      fetch(url).then(function (response) { return response.text(); })
+        .then(function (html) { Android.openPreview(html); })
+        .catch(function () { Android.showToast('Could not open preview'); });
       return null;
     }
-
-    /* Anything else (http / https) — open inside WebView as normal */
-    return _origOpen.call(window, url, target, features);
+    return originalOpen.call(window, url, target, features);
   };
 
-  /* ── 2. Intercept <a download> clicks ─────────────────────── */
-  document.addEventListener('click', function (e) {
-    /* Walk up the DOM to find an <a download> ancestor */
-    var node = e.target;
-    while (node && node.tagName !== 'A') {
-      node = node.parentElement;
-    }
-    if (!node || !node.hasAttribute('download')) return;
-
-    var href  = node.href  || '';
-    var fname = node.getAttribute('download') || 'download';
-    if (!fname || fname.trim() === '') fname = 'download';
-
-    /* blob: href */
-    if (href.indexOf('blob:') === 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      fetch(href)
-        .then(function (r) { return r.blob(); })
-        .then(function (b) {
-          var reader = new FileReader();
-          reader.onload = function () {
-            if (typeof Android !== 'undefined') {
-              Android.downloadBase64(
-                reader.result,
-                fname,
-                b.type || 'application/octet-stream'
-              );
-            }
-          };
-          reader.readAsDataURL(b);
-        })
-        .catch(function (err) {
-          if (typeof Android !== 'undefined') {
-            Android.showToast('Download error: ' + err);
-          }
-        });
-      return;
-    }
-
-    /* data: href */
-    if (href.indexOf('data:') === 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof Android !== 'undefined') {
-        Android.downloadBase64(href, fname, '');
-      }
-    }
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    var node = target.closest && target.closest('a[download]');
+    if (!node || !/^(blob:|data:)/i.test(node.href)) return;
+    event.preventDefault();
+    fetchDownload(node.href, node.getAttribute('download') || 'download');
   }, true);
-
 })();
 """
 
@@ -275,104 +247,19 @@ BRIDGE_JS = r"""
 # STEP 3  —  ANDROID FILE GENERATORS
 # ─────────────────────────────────────────────────────────────────────────────
 
-def gen_manifest(pkg: str, app_name: str) -> str:
+def gen_manifest() -> str:
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
-        '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
-        '    package="' + pkg + '">\n'
-        '\n'
-        '    <!-- Networking -->\n'
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
         '    <uses-permission android:name="android.permission.INTERNET" />\n'
-        '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n'
-        '\n'
-        '    <!-- Storage (maxSdkVersion avoids popup on Android 10+) -->\n'
-        '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"\n'
-        '        android:maxSdkVersion="32" />\n'
-        '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"\n'
-        '        android:maxSdkVersion="29" />\n'
-        '\n'
-        '    <!--\n'
-        '        Package Visibility (Android 11+ / API 30+)\n'
-        '        Without <queries>, resolveActivity() always returns null for other apps\n'
-        '        even when they are installed. Declaring schemes here grants visibility.\n'
-        '    -->\n'
-        '    <queries>\n'
-        '        <!-- WhatsApp direct open -->\n'
-        '        <package android:name="com.whatsapp" />\n'
-        '        <package android:name="com.whatsapp.w4b" />\n'
-        '        <!-- UPI payment apps -->\n'
-        '        <package android:name="com.google.android.apps.nbu.paisa.user" />\n'
-        '        <package android:name="net.one97.paytm" />\n'
-        '        <package android:name="com.phonepe.app" />\n'
-        '        <package android:name="in.amazon.mShop.android.shopping" />\n'
-        '        <package android:name="com.mobikwik_new" />\n'
-        '        <package android:name="com.freecharge.android" />\n'
-        '        <package android:name="com.upi.axispay" />\n'
-        '        <package android:name="com.sbi.upi" />\n'
-        '        <!-- Telegram -->\n'
-        '        <package android:name="org.telegram.messenger" />\n'
-        '        <!-- Instagram -->\n'
-        '        <package android:name="com.instagram.android" />\n'
-        '        <!-- YouTube -->\n'
-        '        <package android:name="com.google.android.youtube" />\n'
-        '        <!-- Browser intent -->\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.VIEW" />\n'
-        '            <data android:scheme="https" />\n'
-        '        </intent>\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.VIEW" />\n'
-        '            <data android:scheme="http" />\n'
-        '        </intent>\n'
-        '        <!-- WhatsApp scheme -->\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.VIEW" />\n'
-        '            <data android:scheme="whatsapp" />\n'
-        '        </intent>\n'
-        '        <!-- UPI scheme -->\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.VIEW" />\n'
-        '            <data android:scheme="upi" />\n'
-        '        </intent>\n'
-        '        <!-- Phone dialer -->\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.DIAL" />\n'
-        '        </intent>\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.CALL" />\n'
-        '            <data android:scheme="tel" />\n'
-        '        </intent>\n'
-        '        <!-- Email -->\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.SENDTO" />\n'
-        '            <data android:scheme="mailto" />\n'
-        '        </intent>\n'
-        '        <!-- Telegram scheme -->\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.VIEW" />\n'
-        '            <data android:scheme="tg" />\n'
-        '        </intent>\n'
-        '        <!-- Maps -->\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.VIEW" />\n'
-        '            <data android:scheme="geo" />\n'
-        '        </intent>\n'
-        '        <!-- Play Store -->\n'
-        '        <intent>\n'
-        '            <action android:name="android.intent.action.VIEW" />\n'
-        '            <data android:scheme="market" />\n'
-        '        </intent>\n'
-        '    </queries>\n'
         '\n'
         '    <application\n'
         '        android:allowBackup="true"\n'
-        '        android:icon="@mipmap/ic_launcher"\n'
-        '        android:label="' + app_name + '"\n'
-        '        android:roundIcon="@mipmap/ic_launcher_round"\n'
+        '        android:icon="@drawable/ic_launcher"\n'
+        '        android:label="@string/app_name"\n'
         '        android:supportsRtl="true"\n'
         '        android:theme="@style/AppTheme"\n'
-        '        android:usesCleartextTraffic="true"\n'
-        '        android:requestLegacyExternalStorage="true"\n'
+        '        android:usesCleartextTraffic="false"\n'
         '        android:networkSecurityConfig="@xml/network_security_config">\n'
         '\n'
         '        <activity\n'
@@ -386,658 +273,21 @@ def gen_manifest(pkg: str, app_name: str) -> str:
         '            </intent-filter>\n'
         '        </activity>\n'
         '\n'
-        '        <provider\n'
-        '            android:name="androidx.core.content.FileProvider"\n'
-        '            android:authorities="' + pkg + '.fileprovider"\n'
-        '            android:exported="false"\n'
-        '            android:grantUriPermissions="true">\n'
-        '            <meta-data\n'
-        '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
-        '                android:resource="@xml/file_provider_paths" />\n'
-        '        </provider>\n'
-        '\n'
         '    </application>\n'
         '\n'
         '</manifest>\n'
     )
 
 
-# MainActivity.java  — written as a plain Python string with NO f-string
-# so there is zero risk of { } confusion or \n injection.
 def gen_main_activity(pkg: str) -> str:
-    lines = [
-        "package " + pkg + ";",
-        "",
-        "import android.annotation.SuppressLint;",
-        "import android.app.AlertDialog;",
-        "import android.content.ContentValues;",
-        "import android.content.Intent;",
-        "import android.net.Uri;",
-        "import android.os.Build;",
-        "import android.os.Bundle;",
-        "import android.os.Environment;",
-        "import android.provider.MediaStore;",
-        "import android.util.Base64;",
-        "import android.util.Log;",
-        "import android.webkit.JsPromptResult;",
-        "import android.webkit.JsResult;",
-        "import android.webkit.ValueCallback;",
-        "import android.webkit.WebChromeClient;",
-        "import android.webkit.WebResourceRequest;",
-        "import android.webkit.WebSettings;",
-        "import android.webkit.WebView;",
-        "import android.webkit.WebViewClient;",
-        "import android.widget.FrameLayout;",
-        "import android.widget.Toast;",
-        "import androidx.appcompat.app.AppCompatActivity;",
-        "import androidx.webkit.WebSettingsCompat;",
-        "import androidx.webkit.WebViewFeature;",
-        "import java.io.*;",
-        "import java.net.HttpURLConnection;",
-        "import java.net.URL;",
-        "",
-        "/**",
-        " * MainActivity — HTML to APK Builder v3.0",
-        " * Developed by SANTHOSH A",
-        " *",
-        " * Key features:",
-        " *   - Loads index.html from assets via WebView",
-        " *   - Injects bridge.js (assets/bridge.js) after every page load",
-        " *   - AndroidBridge exposes downloadBase64 / downloadText / openPreview / showToast to JS",
-        " *   - DownloadListener handles blob:, data:, and https: downloads",
-        " *   - window.open() is patched in bridge.js -> openPreview() shows a full-screen dialog",
-        " *   - No runtime permission dialogs (all pre-declared in AndroidManifest)",
-        " */",
-        "public class MainActivity extends AppCompatActivity {",
-        "",
-        "    private static final String TAG = \"APKBuilder\";",
-        "    private WebView webView;",
-        "    private ValueCallback<Uri[]> mFilePathCallback;",
-        "    private String bridgeJs = null;   // loaded once from assets/bridge.js",
-        "",
-        "    // =========================================================",
-        "    // JavaScript -> Java bridge",
-        "    // =========================================================",
-        "    public class AndroidBridge {",
-        "",
-        "        /** Download a base64 data string (or data URI) as a file. */",
-        "        @android.webkit.JavascriptInterface",
-        "        public void downloadBase64(String base64Data, String fileName, String mimeType) {",
-        "            Log.d(TAG, \"downloadBase64: \" + fileName);",
-        "            try {",
-        "                byte[] bytes;",
-        "                if (base64Data.contains(\",\")) {",
-        "                    String pure = base64Data.substring(base64Data.indexOf(\",\") + 1);",
-        "                    bytes = Base64.decode(pure, Base64.DEFAULT);",
-        "                } else {",
-        "                    bytes = Base64.decode(base64Data, Base64.DEFAULT);",
-        "                }",
-        "                saveBytes(bytes, fileName, mimeType);",
-        "            } catch (Exception e) {",
-        "                Log.e(TAG, \"downloadBase64 failed\", e);",
-        "                showToastOnUi(\"Download failed: \" + e.getMessage());",
-        "            }",
-        "        }",
-        "",
-        "        /** Download a plain UTF-8 text string as a file. */",
-        "        @android.webkit.JavascriptInterface",
-        "        public void downloadText(String text, String fileName, String mimeType) {",
-        "            Log.d(TAG, \"downloadText: \" + fileName);",
-        "            try {",
-        "                byte[] bytes = text.getBytes(\"UTF-8\");",
-        "                String safeName = (fileName != null && !fileName.isEmpty()) ? fileName : \"download.txt\";",
-        "                String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : \"text/plain\";",
-        "                saveBytes(bytes, safeName, safeMime);",
-        "            } catch (Exception e) {",
-        "                Log.e(TAG, \"downloadText failed\", e);",
-        "                showToastOnUi(\"Download failed: \" + e.getMessage());",
-        "            }",
-        "        }",
-        "",
-        "        /** Show a native Android Toast from JavaScript. */",
-        "        @android.webkit.JavascriptInterface",
-        "        public void showToast(String message) {",
-        "            showToastOnUi(message);",
-        "        }",
-        "",
-        "        /** Open an HTML string as a full-screen live preview dialog. */",
-        "        @android.webkit.JavascriptInterface",
-        "        public void openPreview(String htmlContent) {",
-        "            Log.d(TAG, \"openPreview: \" + (htmlContent != null ? htmlContent.length() : 0) + \" chars\");",
-        "            final String html = htmlContent;",
-        "            runOnUiThread(new Runnable() {",
-        "                @Override public void run() { showPreviewDialog(html); }",
-        "            });",
-        "        }",
-        "    }",
-        "",
-        "    // =========================================================",
-        "    // onCreate",
-        "    // =========================================================",
-        "    @SuppressLint({\"SetJavaScriptEnabled\", \"AddJavascriptInterface\"})",
-        "    @Override",
-        "    protected void onCreate(Bundle savedInstanceState) {",
-        "        super.onCreate(savedInstanceState);",
-        "        setContentView(R.layout.activity_main);",
-        "",
-        "        // Load bridge.js once from assets",
-        "        bridgeJs = loadAssetText(\"bridge.js\");",
-        "",
-        "        webView = findViewById(R.id.webview);",
-        "        WebSettings s = webView.getSettings();",
-        "",
-        "        s.setJavaScriptEnabled(true);",
-        "        s.setDomStorageEnabled(true);",
-        "        s.setDatabaseEnabled(true);",
-        "        s.setAllowFileAccess(true);",
-        "        s.setAllowContentAccess(true);",
-        "        s.setAllowFileAccessFromFileURLs(true);",
-        "        s.setAllowUniversalAccessFromFileURLs(true);",
-        "        s.setMediaPlaybackRequiresUserGesture(false);",
-        "        s.setLoadWithOverviewMode(true);",
-        "        s.setUseWideViewPort(true);",
-        "        s.setSupportZoom(true);",
-        "        s.setBuiltInZoomControls(true);",
-        "        s.setDisplayZoomControls(false);",
-        "        s.setTextZoom(100);",
-        "        s.setCacheMode(WebSettings.LOAD_DEFAULT);",
-        "        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);",
-        "",
-        "        // Dark mode: let the HTML handle its own theming",
-        "        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {",
-        "            WebSettingsCompat.setForceDark(s, WebSettingsCompat.FORCE_DARK_OFF);",
-        "        }",
-        "",
-        "        // Attach the JS <-> Java bridge",
-        "        webView.addJavascriptInterface(new AndroidBridge(), \"Android\");",
-        "",
-        "        // WebViewClient",
-        "        webView.setWebViewClient(new WebViewClient() {",
-        "            @Override",
-        "            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {",
-        "                String url = request.getUrl().toString();",
-        "",
-        "                // blob: — cannot navigate, intercept via JS",
-        "                if (url.startsWith(\"blob:\")) {",
-        "                    interceptBlobDownload(url);",
-        "                    return true;",
-        "                }",
-        "",
-        "                // Custom URI schemes: whatsapp://, upi://, tel:, mailto:, tg:, intent: etc.",
-        "                // Hand off to Android OS to open the correct app.",
-        "                if (!url.startsWith(\"http://\") && !url.startsWith(\"https://\")",
-        "                        && !url.startsWith(\"file://\") && !url.startsWith(\"data:\")",
-        "                        && !url.startsWith(\"javascript:\")) {",
-        "                    return openExternalScheme(url);",
-        "                }",
-        "",
-        "                // Normal http/https — load inside WebView",
-        "                return false;",
-        "            }",
-        "",
-        "            @Override",
-        "            public void onPageFinished(WebView view, String url) {",
-        "                if (bridgeJs != null && !bridgeJs.isEmpty()) {",
-        "                    view.evaluateJavascript(bridgeJs, null);",
-        "                }",
-        "            }",
-        "",
-        "            @Override",
-        "            public void onReceivedError(WebView view, WebResourceRequest request,",
-        "                                        android.webkit.WebResourceError error) {",
-        "                // Suppress ERR_UNKNOWN_URL_SCHEME — already handled by openExternalScheme",
-        "                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {",
-        "                    int code = error.getErrorCode();",
-        "                    if (code == ERROR_UNKNOWN || code == -10) return;",
-        "                }",
-        "                super.onReceivedError(view, request, error);",
-        "            }",
-        "        });",
-        "",
-        "        // WebChromeClient — file chooser + JS dialogs",
-        "        webView.setWebChromeClient(new WebChromeClient() {",
-        "",
-        "            @Override",
-        "            public boolean onShowFileChooser(WebView wv,",
-        "                    ValueCallback<Uri[]> filePathCallback,",
-        "                    FileChooserParams fileChooserParams) {",
-        "                if (mFilePathCallback != null) {",
-        "                    mFilePathCallback.onReceiveValue(null);",
-        "                }",
-        "                mFilePathCallback = filePathCallback;",
-        "                Intent intent = fileChooserParams.createIntent();",
-        "                try {",
-        "                    startActivityForResult(intent, 1001);",
-        "                } catch (Exception e) {",
-        "                    mFilePathCallback = null;",
-        "                    return false;",
-        "                }",
-        "                return true;",
-        "            }",
-        "",
-        "            @Override",
-        "            public boolean onJsAlert(WebView view, String url, String message, JsResult result) {",
-        "                new AlertDialog.Builder(MainActivity.this)",
-        "                    .setMessage(message)",
-        "                    .setPositiveButton(\"OK\", (d, w) -> result.confirm())",
-        "                    .setOnCancelListener(d -> result.cancel())",
-        "                    .show();",
-        "                return true;",
-        "            }",
-        "",
-        "            @Override",
-        "            public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {",
-        "                new AlertDialog.Builder(MainActivity.this)",
-        "                    .setMessage(message)",
-        "                    .setPositiveButton(\"OK\",     (d, w) -> result.confirm())",
-        "                    .setNegativeButton(\"Cancel\", (d, w) -> result.cancel())",
-        "                    .setOnCancelListener(d -> result.cancel())",
-        "                    .show();",
-        "                return true;",
-        "            }",
-        "",
-        "            @Override",
-        "            public boolean onJsPrompt(WebView view, String url, String message,",
-        "                                      String defaultValue, JsPromptResult result) {",
-        "                android.widget.EditText input = new android.widget.EditText(MainActivity.this);",
-        "                input.setText(defaultValue);",
-        "                new AlertDialog.Builder(MainActivity.this)",
-        "                    .setMessage(message)",
-        "                    .setView(input)",
-        "                    .setPositiveButton(\"OK\",     (d, w) -> result.confirm(input.getText().toString()))",
-        "                    .setNegativeButton(\"Cancel\", (d, w) -> result.cancel())",
-        "                    .setOnCancelListener(d -> result.cancel())",
-        "                    .show();",
-        "                return true;",
-        "            }",
-        "        });",
-        "",
-        "        // DownloadListener — catches blob:, data:, https: downloads",
-        "        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {",
-        "            Log.d(TAG, \"DownloadListener: \" + url.substring(0, Math.min(60, url.length())));",
-        "            if (url.startsWith(\"data:\")) {",
-        "                handleDataUriDownload(url, mimeType, contentDisposition);",
-        "            } else if (url.startsWith(\"blob:\")) {",
-        "                interceptBlobDownload(url);",
-        "            } else {",
-        "                downloadUrlInBackground(url, userAgent, mimeType, contentDisposition);",
-        "            }",
-        "        });",
-        "",
-        "        webView.loadUrl(\"file:///android_asset/index.html\");",
-        "    }",
-        "",
-        "    // =========================================================",
-        "    // Live Preview dialog",
-        "    // =========================================================",
-        "    private void showPreviewDialog(String htmlContent) {",
-        "        WebView preview = new WebView(this);",
-        "        WebSettings ps = preview.getSettings();",
-        "        ps.setJavaScriptEnabled(true);",
-        "        ps.setDomStorageEnabled(true);",
-        "        ps.setAllowFileAccess(true);",
-        "        ps.setAllowUniversalAccessFromFileURLs(true);",
-        "        ps.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);",
-        "        preview.setWebViewClient(new WebViewClient());",
-        "",
-        "        String html = (htmlContent != null && !htmlContent.trim().isEmpty())",
-        "            ? htmlContent : \"<html><body><p>Empty preview</p></body></html>\";",
-        "",
-        "        preview.loadDataWithBaseURL(",
-        "            \"file:///android_asset/\",",
-        "            html,",
-        "            \"text/html\",",
-        "            \"UTF-8\",",
-        "            null",
-        "        );",
-        "",
-        "        FrameLayout container = new FrameLayout(this);",
-        "        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(",
-        "            FrameLayout.LayoutParams.MATCH_PARENT,",
-        "            FrameLayout.LayoutParams.MATCH_PARENT",
-        "        );",
-        "        preview.setLayoutParams(lp);",
-        "        container.addView(preview);",
-        "",
-        "        AlertDialog dlg = new AlertDialog.Builder(this)",
-        "            .setTitle(\"Live Preview\")",
-        "            .setView(container)",
-        "            .setPositiveButton(\"Close\", null)",
-        "            .create();",
-        "        dlg.show();",
-        "        if (dlg.getWindow() != null) {",
-        "            dlg.getWindow().setLayout(",
-        "                android.view.WindowManager.LayoutParams.MATCH_PARENT,",
-        "                (int)(getResources().getDisplayMetrics().heightPixels * 0.92)",
-        "            );",
-        "        }",
-        "    }",
-        "",
-        "    // =========================================================",
-        "    // External URI scheme handler",
-        "    // whatsapp://, upi://, tel:, mailto:, tg:, intent:, market:, etc.",
-        "    // =========================================================",
-        "",
-        "    /**",
-        "     * Fire an Android Intent for any non-http URI scheme.",
-        "     * Makes whatsapp://, upi://, tel:, mailto:, tg: etc. all open correctly.",
-        "     */",
-        "    private boolean openExternalScheme(String url) {",
-        "        Log.d(TAG, \"openExternalScheme: \" + url);",
-        "",
-        "        // Strategy: NEVER use resolveActivity() — on Android 11+ it returns null",
-        "        // even when the target app IS installed, unless declared in <queries>.",
-        "        // Instead: always call startActivity() directly and catch ActivityNotFoundException.",
-        "",
-        "        // Step 1: Try whatsapp:// specially — use ACTION_VIEW with the wa.me fallback",
-        "        if (url.startsWith(\"whatsapp://\")) {",
-        "            // Try native WhatsApp intent first",
-        "            try {",
-        "                Intent wa = new Intent(Intent.ACTION_VIEW);",
-        "                wa.setData(android.net.Uri.parse(url));",
-        "                wa.setPackage(\"com.whatsapp\");",
-        "                wa.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
-        "                startActivity(wa);",
-        "                return true;",
-        "            } catch (Exception e1) {",
-        "                // Try WhatsApp Business",
-        "                try {",
-        "                    Intent wab = new Intent(Intent.ACTION_VIEW);",
-        "                    wab.setData(android.net.Uri.parse(url));",
-        "                    wab.setPackage(\"com.whatsapp.w4b\");",
-        "                    wab.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
-        "                    startActivity(wab);",
-        "                    return true;",
-        "                } catch (Exception e2) {",
-        "                    // Try without specifying package (shows chooser)",
-        "                    try {",
-        "                        Intent waAny = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));",
-        "                        waAny.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
-        "                        startActivity(waAny);",
-        "                        return true;",
-        "                    } catch (Exception e3) {",
-        "                        Log.e(TAG, \"WhatsApp not found\", e3);",
-        "                        Toast.makeText(this, \"WhatsApp not installed\", Toast.LENGTH_SHORT).show();",
-        "                        return true;",
-        "                    }",
-        "                }",
-        "            }",
-        "        }",
-        "",
-        "        // Step 2: UPI — always works via ACTION_VIEW, all UPI apps respond to upi://",
-        "        if (url.startsWith(\"upi://\")) {",
-        "            try {",
-        "                Intent upi = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));",
-        "                upi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
-        "                startActivity(upi);",
-        "            } catch (Exception e) {",
-        "                Toast.makeText(this, \"No UPI app found\", Toast.LENGTH_SHORT).show();",
-        "            }",
-        "            return true;",
-        "        }",
-        "",
-        "        // Step 3: tel: — phone dialer",
-        "        if (url.startsWith(\"tel:\")) {",
-        "            try {",
-        "                Intent tel = new Intent(Intent.ACTION_DIAL, android.net.Uri.parse(url));",
-        "                tel.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
-        "                startActivity(tel);",
-        "            } catch (Exception e) {",
-        "                Toast.makeText(this, \"No phone app found\", Toast.LENGTH_SHORT).show();",
-        "            }",
-        "            return true;",
-        "        }",
-        "",
-        "        // Step 4: mailto: — email app",
-        "        if (url.startsWith(\"mailto:\")) {",
-        "            try {",
-        "                Intent mail = new Intent(Intent.ACTION_SENDTO, android.net.Uri.parse(url));",
-        "                mail.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
-        "                startActivity(mail);",
-        "            } catch (Exception e) {",
-        "                Toast.makeText(this, \"No email app found\", Toast.LENGTH_SHORT).show();",
-        "            }",
-        "            return true;",
-        "        }",
-        "",
-        "        // Step 5: intent: scheme — parse and launch",
-        "        if (url.startsWith(\"intent:\")) {",
-        "            try {",
-        "                Intent parsed = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);",
-        "                parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
-        "                startActivity(parsed);",
-        "            } catch (Exception e) {",
-        "                Log.e(TAG, \"intent: scheme failed\", e);",
-        "            }",
-        "            return true;",
-        "        }",
-        "",
-        "        // Step 6: All other custom schemes (tg://, market://, geo://, etc.)",
-        "        try {",
-        "            Intent generic = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));",
-        "            generic.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
-        "            startActivity(generic);",
-        "        } catch (android.content.ActivityNotFoundException e) {",
-        "            String scheme = url.contains(\"://\") ? url.split(\"://\")[0] : url;",
-        "            Toast.makeText(this,",
-        "                \"No app found for: \" + scheme + \"://\",",
-        "                Toast.LENGTH_SHORT).show();",
-        "        } catch (Exception e) {",
-        "            Log.e(TAG, \"openExternalScheme generic failed\", e);",
-        "        }",
-        "        return true;",
-        "    }",
-        "",
-        "    // =========================================================",
-        "    // Download helpers",
-        "    // =========================================================",
-        "",
-        "    /** Use JS evaluation to fetch a blob: URL and hand bytes to AndroidBridge. */",
-        "    private void interceptBlobDownload(String blobUrl) {",
-        "        String escaped = blobUrl.replace(\"\\\\\", \"\\\\\\\\\").replace(\"'\", \"\\\\'\");",
-        "        String js =",
-        "            \"(function(){\" +",
-        "            \"  fetch('\" + escaped + \"')\" +",
-        "            \"    .then(function(r){ return r.blob(); })\" +",
-        "            \"    .then(function(b){\" +",
-        "            \"      var rd = new FileReader();\" +",
-        "            \"      rd.onload = function(){\" +",
-        "            \"        if(typeof Android!=='undefined')\" +",
-        "            \"          Android.downloadBase64(rd.result,'download',b.type||'application/octet-stream');\" +",
-        "            \"      };\" +",
-        "            \"      rd.readAsDataURL(b);\" +",
-        "            \"    })\" +",
-        "            \"    .catch(function(e){ if(typeof Android!=='undefined') Android.showToast('Blob error: '+e); });\" +",
-        "            \"})();\";",
-        "        webView.evaluateJavascript(js, null);",
-        "    }",
-        "",
-        "    private void handleDataUriDownload(String dataUri, String mimeType, String contentDisposition) {",
-        "        new Thread(() -> {",
-        "            try {",
-        "                String[] parts = dataUri.split(\",\", 2);",
-        "                String header  = parts[0];",
-        "                String body    = parts.length > 1 ? parts[1] : \"\";",
-        "                String mime    = (mimeType != null && !mimeType.isEmpty()) ? mimeType",
-        "                    : (header.contains(\":\") ? header.split(\":\")[1].split(\";\")[0] : \"application/octet-stream\");",
-        "                String ext     = extensionForMime(mime);",
-        "                String fname   = extractFilename(contentDisposition, \"download\" + ext);",
-        "                byte[] bytes;",
-        "                if (header.contains(\"base64\")) {",
-        "                    bytes = Base64.decode(body, Base64.DEFAULT);",
-        "                } else {",
-        "                    bytes = java.net.URLDecoder.decode(body, \"UTF-8\").getBytes(\"UTF-8\");",
-        "                }",
-        "                saveBytes(bytes, fname, mime);",
-        "            } catch (Exception e) {",
-        "                Log.e(TAG, \"data URI download failed\", e);",
-        "                showToastOnUi(\"Download failed: \" + e.getMessage());",
-        "            }",
-        "        }).start();",
-        "    }",
-        "",
-        "    private void downloadUrlInBackground(String urlStr, String userAgent, String mimeType, String contentDisposition) {",
-        "        new Thread(() -> {",
-        "            try {",
-        "                URL url = new URL(urlStr);",
-        "                HttpURLConnection conn = (HttpURLConnection) url.openConnection();",
-        "                conn.setRequestProperty(\"User-Agent\", userAgent != null ? userAgent : \"Android\");",
-        "                conn.connect();",
-        "                String cd   = conn.getHeaderField(\"Content-Disposition\");",
-        "                String ct   = conn.getHeaderField(\"Content-Type\");",
-        "                String mime = (ct != null && !ct.isEmpty()) ? ct.split(\";\")[0].trim()",
-        "                    : (mimeType != null ? mimeType : \"application/octet-stream\");",
-        "                String fname = extractFilename(cd != null ? cd : contentDisposition,",
-        "                    \"download\" + extensionForMime(mime));",
-        "                ByteArrayOutputStream baos = new ByteArrayOutputStream();",
-        "                InputStream is = conn.getInputStream();",
-        "                byte[] buf = new byte[8192];",
-        "                int n;",
-        "                while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);",
-        "                is.close();",
-        "                conn.disconnect();",
-        "                saveBytes(baos.toByteArray(), fname, mime);",
-        "            } catch (Exception e) {",
-        "                Log.e(TAG, \"URL download failed\", e);",
-        "                showToastOnUi(\"Download failed: \" + e.getMessage());",
-        "            }",
-        "        }).start();",
-        "    }",
-        "",
-        "    /**",
-        "     * Save bytes to Downloads folder.",
-        "     * Android 10+ -> MediaStore (Scoped Storage, no permission dialog).",
-        "     * Android 7-9 -> direct file write.",
-        "     */",
-        "    private void saveBytes(byte[] bytes, String fileName, String mimeType) {",
-        "        try {",
-        "            String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : \"application/octet-stream\";",
-        "            String safeFile = (fileName != null && !fileName.trim().isEmpty()) ? fileName.trim() : \"download.bin\";",
-        "",
-        "            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {",
-        "                ContentValues cv = new ContentValues();",
-        "                cv.put(MediaStore.Downloads.DISPLAY_NAME, safeFile);",
-        "                cv.put(MediaStore.Downloads.MIME_TYPE, safeMime);",
-        "                cv.put(MediaStore.Downloads.IS_PENDING, 1);",
-        "                Uri col = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);",
-        "                Uri uri = getContentResolver().insert(col, cv);",
-        "                if (uri != null) {",
-        "                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {",
-        "                        if (os != null) os.write(bytes);",
-        "                    }",
-        "                    cv.clear();",
-        "                    cv.put(MediaStore.Downloads.IS_PENDING, 0);",
-        "                    getContentResolver().update(uri, cv, null, null);",
-        "                    showToastOnUi(\"Saved to Downloads: \" + safeFile);",
-        "                }",
-        "            } else {",
-        "                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);",
-        "                dir.mkdirs();",
-        "                File out = new File(dir, safeFile);",
-        "                try (FileOutputStream fos = new FileOutputStream(out)) {",
-        "                    fos.write(bytes);",
-        "                }",
-        "                showToastOnUi(\"Saved: \" + out.getAbsolutePath());",
-        "            }",
-        "        } catch (Exception e) {",
-        "            Log.e(TAG, \"saveBytes failed\", e);",
-        "            showToastOnUi(\"Save failed: \" + e.getMessage());",
-        "        }",
-        "    }",
-        "",
-        "    // =========================================================",
-        "    // Utility helpers",
-        "    // =========================================================",
-        "",
-        "    private void showToastOnUi(String message) {",
-        "        runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());",
-        "    }",
-        "",
-        "    /** Read a text file from assets/ into a String. */",
-        "    private String loadAssetText(String assetName) {",
-        "        try (InputStream is = getAssets().open(assetName);",
-        "             BufferedReader br = new BufferedReader(new InputStreamReader(is, \"UTF-8\"))) {",
-        "            StringBuilder sb = new StringBuilder();",
-        "            String line;",
-        "            while ((line = br.readLine()) != null) {",
-        "                sb.append(line).append('\\n');",
-        "            }",
-        "            return sb.toString();",
-        "        } catch (Exception e) {",
-        "            Log.e(TAG, \"Failed to load asset: \" + assetName, e);",
-        "            return null;",
-        "        }",
-        "    }",
-        "",
-        "    private String extensionForMime(String mime) {",
-        "        if (mime == null) return \".bin\";",
-        "        switch (mime.trim().toLowerCase().split(\";\")[0].trim()) {",
-        "            case \"text/html\":              return \".html\";",
-        "            case \"text/plain\":              return \".txt\";",
-        "            case \"text/css\":               return \".css\";",
-        "            case \"text/javascript\":",
-        "            case \"application/javascript\": return \".js\";",
-        "            case \"application/json\":       return \".json\";",
-        "            case \"application/pdf\":        return \".pdf\";",
-        "            case \"application/zip\":        return \".zip\";",
-        "            case \"image/png\":              return \".png\";",
-        "            case \"image/jpeg\":             return \".jpg\";",
-        "            case \"image/gif\":              return \".gif\";",
-        "            case \"image/svg+xml\":          return \".svg\";",
-        "            default:                       return \".bin\";",
-        "        }",
-        "    }",
-        "",
-        "    private String extractFilename(String contentDisposition, String fallback) {",
-        "        if (contentDisposition != null) {",
-        "            java.util.regex.Matcher m = java.util.regex.Pattern",
-        "                .compile(\"filename\\\\*?=[\\\"']?([^\\\"';\\\\n]+)[\\\"']?\",",
-        "                         java.util.regex.Pattern.CASE_INSENSITIVE)",
-        "                .matcher(contentDisposition);",
-        "            if (m.find()) return m.group(1).trim();",
-        "        }",
-        "        return (fallback != null) ? fallback : \"download.bin\";",
-        "    }",
-        "",
-        "    // =========================================================",
-        "    // File chooser result",
-        "    // =========================================================",
-        "    @Override",
-        "    protected void onActivityResult(int requestCode, int resultCode, Intent data) {",
-        "        super.onActivityResult(requestCode, resultCode, data);",
-        "        if (requestCode == 1001) {",
-        "            if (mFilePathCallback == null) return;",
-        "            Uri[] results = null;",
-        "            if (resultCode == RESULT_OK && data != null) {",
-        "                if (data.getClipData() != null) {",
-        "                    int count = data.getClipData().getItemCount();",
-        "                    results = new Uri[count];",
-        "                    for (int i = 0; i < count; i++) {",
-        "                        results[i] = data.getClipData().getItemAt(i).getUri();",
-        "                    }",
-        "                } else if (data.getDataString() != null) {",
-        "                    results = new Uri[]{Uri.parse(data.getDataString())};",
-        "                }",
-        "            }",
-        "            mFilePathCallback.onReceiveValue(results);",
-        "            mFilePathCallback = null;",
-        "        }",
-        "    }",
-        "",
-        "    // =========================================================",
-        "    // Back button",
-        "    // =========================================================",
-        "    @Override",
-        "    public void onBackPressed() {",
-        "        if (webView != null && webView.canGoBack()) {",
-        "            webView.goBack();",
-        "        } else {",
-        "            super.onBackPressed();",
-        "        }",
-        "    }",
-        "}",
-    ]
-    return "\n".join(lines) + "\n"
+    template = BASE_DIR / "android_template" / "MainActivity.java"
+    return template.read_text(encoding="utf-8").replace(
+        "package com.santhosh.template;", "package " + pkg + ";", 1
+    )
+
+
+def groovy_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("$", "\\$")
 
 
 def gen_build_gradle(pkg: str, version_name: str = VERSION_NAME, version_code: int = VERSION_CODE) -> str:
@@ -1054,8 +304,8 @@ def gen_build_gradle(pkg: str, version_name: str = VERSION_NAME, version_code: i
         "        applicationId \"" + pkg + "\"",
         "        minSdk " + str(MIN_SDK),
         "        targetSdk " + str(TARGET_SDK),
-        "        versionCode " + str(VERSION_CODE),
-        "        versionName \"" + VERSION_NAME + "\"",
+        "        versionCode " + str(version_code),
+        "        versionName " + groovy_string(version_name),
         "        multiDexEnabled true",
         "    }",
         "",
@@ -1063,7 +313,6 @@ def gen_build_gradle(pkg: str, version_name: str = VERSION_NAME, version_code: i
         "        release {",
         "            minifyEnabled false",
         "            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'",
-        "            signingConfig signingConfigs.debug",
         "        }",
         "        debug {",
         "            debuggable true",
@@ -1094,6 +343,7 @@ def gen_build_gradle(pkg: str, version_name: str = VERSION_NAME, version_code: i
 
 
 def gen_settings_gradle(app_name: str) -> str:
+    project_name = re.sub(r'[\\/:<>"?*|]', "_", app_name).strip(".") or APP_NAME
     lines = [
         "pluginManagement {",
         "    repositories {",
@@ -1109,7 +359,7 @@ def gen_settings_gradle(app_name: str) -> str:
         "        mavenCentral()",
         "    }",
         "}",
-        "rootProject.name = \"" + app_name + "\"",
+        "rootProject.name = " + groovy_string(project_name),
         "include ':app'",
     ]
     return "\n".join(lines) + "\n"
@@ -1128,8 +378,7 @@ def gen_layout() -> str:
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"\n'
         '    android:layout_width="match_parent"\n'
-        '    android:layout_height="match_parent"\n'
-        '    android:background="#FFFFFF">\n'
+        '    android:layout_height="match_parent">\n'
         '\n'
         '    <WebView\n'
         '        android:id="@+id/webview"\n'
@@ -1163,44 +412,32 @@ def gen_colors() -> str:
     )
 
 
+def gen_launcher_icon() -> str:
+    return """<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="@color/ic_launcher_background"
+        android:pathData="M24,0 A24,24 0,1 0,24 48 A24,24 0,1 0,24 0 Z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="2"
+        android:pathData="M24,10 A14,14 0,1 0,24 38 A14,14 0,1 0,24 10 Z
+            M24,10 C15,10 15,38 24,38 C33,38 33,10 24,10 Z M10,24 L38,24" />
+</vector>
+"""
+
+
+def gen_strings(app_name: str) -> str:
+    label = xml_escape(app_name.replace("\\", "\\\\").replace('"', '\\"'))
+    return f'<resources><string name="app_name">"{label}"</string></resources>\n'
+
+
 def gen_network_security() -> str:
-    return (
-        '<?xml version="1.0" encoding="utf-8"?>\n'
-        '<network-security-config>\n'
-        '    <base-config cleartextTrafficPermitted="true">\n'
-        '        <trust-anchors>\n'
-        '            <certificates src="system" />\n'
-        '            <certificates src="user" />\n'
-        '        </trust-anchors>\n'
-        '    </base-config>\n'
-        '    <domain-config cleartextTrafficPermitted="true">\n'
-        '        <domain includeSubdomains="true">localhost</domain>\n'
-        '        <domain includeSubdomains="true">127.0.0.1</domain>\n'
-        '    </domain-config>\n'
-        '</network-security-config>\n'
-    )
-
-
-def gen_file_provider_paths() -> str:
-    return (
-        '<?xml version="1.0" encoding="utf-8"?>\n'
-        '<paths>\n'
-        '    <external-path        name="external"       path="." />\n'
-        '    <external-files-path  name="external_files" path="." />\n'
-        '    <files-path           name="internal"        path="." />\n'
-        '    <cache-path           name="cache"           path="." />\n'
-        '    <external-cache-path  name="external_cache"  path="." />\n'
-        '</paths>\n'
-    )
+    return '<network-security-config><base-config cleartextTrafficPermitted="false" /></network-security-config>\n'
 
 
 def gen_proguard() -> str:
     return (
         '-keep class * extends android.webkit.WebViewClient { *; }\n'
         '-keep class * extends android.webkit.WebChromeClient { *; }\n'
-        '-keepclassmembers class * {\n'
-        '    @android.webkit.JavascriptInterface <methods>;\n'
-        '}\n'
     )
 
 
@@ -1217,6 +454,7 @@ def gen_gradle_wrapper_props() -> str:
         'distributionBase=GRADLE_USER_HOME\n'
         'distributionPath=wrapper/dists\n'
         'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.2-bin.zip\n'
+        'distributionSha256Sum=38f66cd6eef217b4c35855bb11ea4e9fbc53594ccccb5fb82dfd317ef8c2c5a3\n'
         'zipStoreBase=GRADLE_USER_HOME\n'
         'zipStorePath=wrapper/dists\n'
     )
@@ -1273,22 +511,22 @@ def build_android_project(features: dict, html_path: Path,
                            version_code: int = VERSION_CODE) -> Path:
     log.info("=== STEP 3: Building Android project structure ===")
     proj = BUILD_DIR
+    if proj.resolve() != proj.absolute():
+        raise OSError("The Android build directory points outside the expected path")
     if proj.exists():
         log.info("   Cleaning previous build directory...")
         robust_rmtree(proj)
+        if proj.exists():
+            raise OSError("Cannot replace the previous Android build directory")
 
     pkg_path = pkg.replace(".", "/")
 
     dirs = [
         proj / "app/src/main/java" / pkg_path,
+        proj / "app/src/main/res/drawable",
         proj / "app/src/main/res/layout",
         proj / "app/src/main/res/values",
         proj / "app/src/main/res/xml",
-        proj / "app/src/main/res/mipmap-hdpi",
-        proj / "app/src/main/res/mipmap-mdpi",
-        proj / "app/src/main/res/mipmap-xhdpi",
-        proj / "app/src/main/res/mipmap-xxhdpi",
-        proj / "app/src/main/res/mipmap-xxxhdpi",
         proj / "app/src/main/assets",
         proj / "gradle/wrapper",
     ]
@@ -1305,14 +543,15 @@ def build_android_project(features: dict, html_path: Path,
 
     # Manifest
     w(proj / "app/src/main/AndroidManifest.xml",
-      gen_manifest(pkg, app_name))
+      gen_manifest())
 
     # Resources
+    w(proj / "app/src/main/res/drawable/ic_launcher.xml",       gen_launcher_icon())
     w(proj / "app/src/main/res/layout/activity_main.xml",       gen_layout())
     w(proj / "app/src/main/res/values/styles.xml",               gen_styles())
     w(proj / "app/src/main/res/values/colors.xml",               gen_colors())
     w(proj / "app/src/main/res/xml/network_security_config.xml", gen_network_security())
-    w(proj / "app/src/main/res/xml/file_provider_paths.xml",     gen_file_provider_paths())
+    w(proj / "app/src/main/res/values/strings.xml",              gen_strings(app_name))
 
     # Gradle
     w(proj / "app/build.gradle",          gen_build_gradle(pkg, version_name, version_code))
@@ -1322,11 +561,11 @@ def build_android_project(features: dict, html_path: Path,
     w(proj / "app/proguard-rules.pro",    gen_proguard())
     w(proj / "gradle/wrapper/gradle-wrapper.properties", gen_gradle_wrapper_props())
 
-    # gradlew scripts
-    gw = proj / "gradlew"
-    gw.write_text("#!/usr/bin/env sh\nexec \"$JAVA_HOME/bin/java\" -jar \"$0.jar\" \"$@\"\n")
-    gw.chmod(0o755)
-    w(proj / "gradlew.bat", "@echo off\njava -jar gradlew.jar %*\n")
+    wrapper = BASE_DIR / "android_template" / "gradle"
+    shutil.copy2(wrapper / "gradlew", proj / "gradlew")
+    (proj / "gradlew").chmod(0o755)
+    shutil.copy2(wrapper / "gradlew.bat", proj / "gradlew.bat")
+    shutil.copy2(wrapper / "gradle-wrapper.jar", proj / "gradle/wrapper/gradle-wrapper.jar")
 
     # Assets: HTML + JS bridge
     shutil.copy2(html_path, proj / "app/src/main/assets/index.html")
@@ -1352,7 +591,7 @@ def find_sdk() -> Path | None:
     ]
     for c in candidates:
         p = Path(c)
-        if p.exists() and (p / "platforms").exists():
+        if c and (p / "platforms").is_dir():
             return p
     return None
 
@@ -1369,31 +608,46 @@ def compile_apk(project_dir: Path) -> bool:
         log.warning("   Set ANDROID_HOME and re-run, or open the project in Android Studio.")
         return False
 
-    is_win = platform.system() == "Windows"
-    cmd = ["gradlew.bat" if is_win else "./gradlew", "assembleDebug", "--stacktrace"]
+    if not (sdk / "platforms" / f"android-{COMPILE_SDK}" / "android.jar").is_file():
+        log.error("Android SDK Platform %s is required to build this project.", COMPILE_SDK)
+        return False
+
+    cmd = ["cmd.exe", "/d", "/c", r".\gradlew.bat"] if platform.system() == "Windows" else ["./gradlew"]
+    cmd.extend(["assembleDebug", "--stacktrace"])
     log.info("   Running: " + " ".join(cmd))
     try:
         result = subprocess.run(cmd, cwd=project_dir, timeout=600)
         if result.returncode != 0:
             log.error("   Gradle build FAILED.")
             return False
-    except FileNotFoundError:
-        log.error("   gradlew not found. Ensure JDK 17+ is on PATH.")
+    except OSError as exc:
+        log.error("Could not start Gradle: %s", exc)
         return False
     except subprocess.TimeoutExpired:
         log.error("   Build timed out.")
         return False
 
-    apks = list(project_dir.glob("app/build/outputs/apk/**/*.apk"))
-    if not apks:
-        log.error("   No APK found after build.")
+    apk = project_dir / "app/build/outputs/apk/debug/app-debug.apk"
+    if not apk.is_file():
+        log.error("Gradle completed without producing app-debug.apk.")
         return False
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    apk_slug = re.sub(r'[^a-zA-Z0-9_\-]', '_', pkg.split(".")[-1])
-    dest = OUTPUT_DIR / (apk_slug + ".apk")
-    shutil.copy2(apks[0], dest)
-    log.info("   APK -> " + str(dest) + "  (%.1f KB)" % (dest.stat().st_size / 1024))
+    dest = OUTPUT_DIR / "app.apk"
+    cache = None
+    try:
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=OUTPUT_DIR, suffix=".tmp", delete=False) as tmp:
+            cache = Path(tmp.name)
+            with apk.open("rb") as source:
+                shutil.copyfileobj(source, tmp)
+        cache.replace(dest)
+    except OSError as exc:
+        log.error("Could not publish the APK: %s", exc)
+        return False
+    finally:
+        if cache is not None:
+            cache.unlink(missing_ok=True)
+    log.info("APK -> %s (%.1f KB)", dest, dest.stat().st_size / 1024)
     return True
 
 
@@ -1415,13 +669,6 @@ def print_summary(features: dict, project_dir: Path, apk_built: bool,
     for k, v in features.items():
         if isinstance(v, bool) and v:
             log.info("    YES  " + k)
-    log.info("")
-    log.info("  v3.0 fixes:")
-    log.info("    - NO Java compile errors (JS shim is assets/bridge.js)")
-    log.info("    - File downloads: blob, data URI, https all handled")
-    log.info("    - Live Preview: window.open() -> full-screen dialog")
-    log.info("    - No runtime permission popups")
-    log.info("    - Windows rmtree locking handled")
     log.info("")
     if apk_built:
         log.info("  APK: " + str(OUTPUT_DIR / "app.apk"))
@@ -1446,7 +693,7 @@ def extract_title_from_html(html_path: Path) -> str:
         content = html_path.read_text(encoding="utf-8", errors="replace")
         m = re.search(r'<title[^>]*>(.*?)</title>', content, re.IGNORECASE | re.DOTALL)
         if m:
-            return m.group(1).strip()
+            return " ".join(unescape(m.group(1)).split())
     except Exception:
         pass
     return ""
@@ -1461,6 +708,8 @@ def slugify(text: str) -> str:
     text = re.sub(r'[^a-z0-9\s]', '', text)   # remove non-alphanumeric
     text = re.sub(r'\s+', '', text)             # collapse spaces
     text = text[:30]                            # limit length
+    if text[:1].isdigit():
+        return "app" + text
     return text or "myapp"
 
 
@@ -1490,7 +739,16 @@ def validate_package(pkg: str) -> bool:
     parts = pkg.split(".")
     if len(parts) < 2:
         return False
-    return all(re.match(r'^[a-z][a-z0-9_]*$', p) for p in parts)
+    reserved = {
+        "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char",
+        "class", "const", "continue", "default", "do", "double", "else", "enum",
+        "extends", "false", "final", "finally", "float", "for", "goto", "if",
+        "implements", "import", "instanceof", "int", "interface", "long", "native",
+        "new", "null", "package", "private", "protected", "public", "return",
+        "short", "static", "strictfp", "super", "switch", "synchronized", "this",
+        "throw", "throws", "transient", "true", "try", "void", "volatile", "while",
+    }
+    return all(re.fullmatch(r"[a-z][a-z0-9_]*", part) and part not in reserved for part in parts)
 
 
 def run_app_wizard(html_path: Path):
@@ -1519,6 +777,8 @@ def run_app_wizard(html_path: Path):
     # ── Suggest Package ID from app name ──────────────────────
     app_slug      = slugify(app_name)
     suggested_pkg = make_package_id("santhosh", app_slug)
+    if not validate_package(suggested_pkg):
+        suggested_pkg = make_package_id("santhosh", "app" + app_slug)
 
     print()
     print("  Auto-generated Package ID: %s" % suggested_pkg)
@@ -1533,7 +793,6 @@ def run_app_wizard(html_path: Path):
             break
         print("  [!] Invalid package ID. Use format like: com.yourname.appname")
         print("      Only lowercase letters, digits, underscores. At least 2 parts.")
-        suggested_pkg = pkg   # keep their attempt as next default
 
     # ── Version ───────────────────────────────────────────────
     print()
@@ -1562,7 +821,7 @@ def run_app_wizard(html_path: Path):
     try:
         confirm = input("  Proceed with build? [Y/n]: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
-        confirm = "y"
+        confirm = "n"
 
     if confirm in ("n", "no"):
         print()
@@ -1576,6 +835,22 @@ def run_app_wizard(html_path: Path):
 # ─────────────────────────────────────────────────────────────────────────────
 # MAIN
 # ─────────────────────────────────────────────────────────────────────────────
+@contextmanager
+def build_lock():
+    # OS locks are released even when the converter exits unexpectedly.
+    with (LOG_DIR / ".build.lock").open("a+b") as lock:
+        if platform.system() == "Windows":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
 def main():
     print(BANNER)
 
@@ -1595,17 +870,23 @@ def main():
     log.info("")
 
     features    = analyze_html(html_path)
-    project_dir = build_android_project(
-        features, html_path,
-        pkg=package_name,
-        app_name=app_name,
-        version_name=version_name,
-        version_code=version_code,
-    )
-    apk_built   = compile_apk(project_dir)
+    try:
+        with build_lock():
+            project_dir = build_android_project(
+                features, html_path,
+                pkg=package_name,
+                app_name=app_name,
+                version_name=version_name,
+                version_code=version_code,
+            )
+            apk_built = compile_apk(project_dir)
+    except OSError as exc:
+        log.error("Could not complete the build. Check for another running build or a locked file. %s", exc)
+        return 1
     print_summary(features, project_dir, apk_built, app_name, package_name)
+    return 0 if apk_built else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
 

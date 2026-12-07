@@ -10,7 +10,7 @@ android {
         applicationId "com.santhosh.mywebapp"
         minSdk 24
         targetSdk 34
-        versionCode 1
+        versionCode 10
         versionName "1.0"
         multiDexEnabled true
     }
@@ -19,7 +19,6 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.debug
         }
         debug {
             debuggable true

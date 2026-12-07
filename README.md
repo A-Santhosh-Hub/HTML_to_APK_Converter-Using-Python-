@@ -1,7 +1,7 @@
 # HTML → APK Builder
 ### Developed by SANTHOSH A
 
-Convert any single-file HTML project into an installable Android APK — no Android Studio required for most tasks.
+Convert a single-file HTML project into an installable Android APK — no Android Studio required for most tasks.
 
 ---
 
@@ -10,8 +10,8 @@ Convert any single-file HTML project into an installable Android APK — no Andr
 | Tool | Version | Purpose |
 |------|---------|---------|
 | Python | 3.10+ | Runs the builder |
-| Java JDK | 17+ | Required by Gradle |
-| Android SDK | Any recent | Compiles the APK |
+| Java JDK | 17 | Runs the bundled Gradle wrapper. Set JAVA_HOME to the JDK 17 directory if another Java version is on your PATH. |
+| Android SDK | Platform 34 and Build Tools 34.0.0 | Compiles the APK |
 
 > **Tip:** Install [Android Studio](https://developer.android.com/studio) — it bundles both the SDK and an easy way to build the project if the auto-compile step doesn't find your SDK.
 
@@ -103,27 +103,23 @@ HTML_to_APK_Converter/
 |---|---|
 | Internal CSS | Rendered by WebView |
 | Internal JavaScript | Fully enabled |
-| `localStorage` / `sessionStorage` | Persists inside APK |
-| External URLs (`fetch`, CDN scripts) | Requires `INTERNET` permission (auto-added) |
-| `<iframe>` | Allowed in WebView |
+| `localStorage` / `sessionStorage` | localStorage survives app restarts. sessionStorage lasts for the current web session. |
+| External URLs (fetch, CDN scripts) | WebView uses HTTPS and applies standard CORS rules |
+| HTTPS iframes | Rendered by WebView subject to the site's embedding policy |
 | Drag & Drop | WebChromeClient + FileChooser enabled |
 | `<input type="file">` | Android file picker opens |
 | `<video>` / `<audio>` | Autoplay enabled |
-| Dark Mode (`prefers-color-scheme`) | Follows system theme |
+| Dark Mode (`prefers-color-scheme`) | Uses the HTML page's theme rules |
 | `data-theme` attribute | Preserved via JS |
 
 ---
 
 ## 🔧 Customization
 
-Edit the top of `converter.py` to change:
+Set the app name, package ID and version in the build wizard. SDK settings are at the top of `converter.py`.
 
 ```python
-APP_NAME     = "MyWebApp"          # App label shown on device
-PACKAGE_NAME = "com.santhosh.generatedapp"   # Unique app ID
-VERSION_CODE = 1
-VERSION_NAME = "1.0"
-MIN_SDK      = 21                  # Android 5.0+
+MIN_SDK      = 24                  # Android 7.0+
 TARGET_SDK   = 34                  # Android 14
 ```
 
@@ -156,8 +152,10 @@ export ANDROID_HOME=$HOME/Android/Sdk
 
 - Opens directly to your HTML page (no browser chrome)
 - Back button navigates web history, then exits
-- All JS, CSS, localStorage work identically to the browser
-- Permissions are requested automatically based on HTML features
+- The bundled HTML uses an HTTPS origin inside WebView. Data previously stored by versions that used a file origin is separate from the new localStorage.
+- The native JavaScript bridge requires a current Android System WebView and is available to the bundled app. Scripts included by the bundled page run with its privileges.
+- Blob and data downloads are supported, and HTTPS downloads ask for confirmation. Downloads are limited to 16 MiB. Android 7 to 9 opens the system Save As dialog.
+- User-initiated links can open the dialer, email, browser, WhatsApp, UPI, Telegram, maps or the store. Arbitrary intent URLs are blocked.
 
 ---
 

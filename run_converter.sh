@@ -5,6 +5,7 @@
 # ─────────────────────────────────────────────────────────────
 
 set -e
+cd -- "$(dirname -- "$0")"
 
 echo ""
 echo "╔══════════════════════════════════════════════════════════╗"
@@ -28,13 +29,3 @@ fi
 
 # ── Run ────────────────────────────────────────────────────────
 python3 converter.py
-
-echo ""
-if [ -f "output/app.apk" ]; then
-    echo "✅ APK ready → output/app.apk"
-    echo "   Install: adb install output/app.apk"
-else
-    echo "ℹ️  Android project generated → build/android_project/"
-    echo "   Open in Android Studio to build the APK."
-fi
-echo ""
