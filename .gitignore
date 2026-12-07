@@ -1,0 +1,6 @@
+/build/
+/output/
+/logs/
+__pycache__/
+*.py[cod]
+.venv/

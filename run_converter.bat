@@ -1,39 +1,12 @@
 @echo off
 setlocal
-cd /d "%~dp0" || exit /b 1
-title HTML to APK Builder — Developed by SANTHOSH A
-color 0A
-
-echo.
-echo  ╔══════════════════════════════════════════════════════════╗
-echo  ║            HTML to APK Builder                          ║
-echo  ║            Developed by SANTHOSH A                      ║
-echo  ╚══════════════════════════════════════════════════════════╝
-echo.
-
-REM ── Check Python ──────────────────────────────────────────────
 where python >nul 2>nul
-if %errorlevel% neq 0 (
-    echo  [ERROR] Python is not installed or not in PATH.
-    echo  Please install Python 3.10+ from https://python.org
-    pause
+if errorlevel 1 (
+    echo Python 3.10 or later is required.
+    if "%~1"=="" pause
     exit /b 1
 )
-
-REM ── Check index.html exists ────────────────────────────────────
-if not exist "input_project\index.html" (
-    echo  [ERROR] No index.html found in input_project\
-    echo  Please place your HTML file at:  input_project\index.html
-    pause
-    exit /b 1
-)
-
-REM ── Run the converter ──────────────────────────────────────────
-echo  Starting build process...
-echo.
-python converter.py
-
+python "%~dp0converter.py" %*
 set "converter_status=%errorlevel%"
-echo.
-pause
+if "%~1"=="" pause
 exit /b %converter_status%

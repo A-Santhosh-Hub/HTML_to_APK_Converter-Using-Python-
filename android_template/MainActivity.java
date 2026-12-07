@@ -17,6 +17,7 @@ import android.util.Base64;
 import android.util.Log;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
+import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -30,7 +31,6 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.webkit.WebViewAssetLoader;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -56,7 +56,10 @@ import java.util.concurrent.TimeUnit;
 public class MainActivity extends AppCompatActivity {
     private static final String TAG = "APKBuilder";
     private static final String APP_ORIGIN = "https://appassets.androidplatform.net";
-    private static final String APP_URL = APP_ORIGIN + "/assets/index.html";
+    private static final String ENTRY_PATH = "__APP_ENTRY_PATH__";
+    private static final String APP_URL = APP_ORIGIN + ENTRY_PATH;
+    private static final boolean SPA_FALLBACK = /* SPA_FALLBACK */ false;
+    private static final boolean NETWORK_ENABLED = /* NETWORK_ENABLED */ true;
     private static final int PICK_FILE = 1001;
     private static final int SAVE_FILE = 1002;
     private static final int MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024;
@@ -86,21 +89,15 @@ public class MainActivity extends AppCompatActivity {
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
 
-        WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
-            .build();
         boolean injectAfterLoad = installBridge();
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
-                if (isAppOrigin(url)) {
-                    WebResourceResponse response = assetLoader.shouldInterceptRequest(url);
-                    return response != null ? response : new WebResourceResponse(
-                        "text/plain", "UTF-8", 404, "Not Found", Collections.emptyMap(),
-                        new ByteArrayInputStream(new byte[0])
-                    );
+                if (isAppOrigin(url)) return serveLocalRequest(request);
+                if (!NETWORK_ENABLED && ("https".equals(url.getScheme()) || "http".equals(url.getScheme()))) {
+                    return statusResponse(403, "Network disabled");
                 }
                 return null;
             }
@@ -109,7 +106,8 @@ public class MainActivity extends AppCompatActivity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
                 String scheme = url.getScheme();
-                if ("https".equals(scheme) || "about".equals(scheme)) {
+                if (isAppOrigin(url) || "about".equals(scheme) ||
+                        (NETWORK_ENABLED && "https".equals(scheme))) {
                     return false;
                 }
                 if (request.isForMainFrame() && request.hasGesture()) {
@@ -193,14 +191,16 @@ public class MainActivity extends AppCompatActivity {
         });
         webView.setDownloadListener((url, agent, disposition, mime, length) -> {
             if (url == null) return;
-            if (url.startsWith("https://") && !isAppOrigin(Uri.parse(url))) {
+            if (NETWORK_ENABLED && url.startsWith("https://") && !isAppOrigin(Uri.parse(url))) {
                 confirmHttpsDownload(url, agent, disposition, mime);
             } else if (isAppPage(webView.getUrl()) &&
                     (url.startsWith("blob:") || url.startsWith("data:"))) {
                 fetchLocalDownload(url);
             }
         });
-        webView.loadUrl(APP_URL);
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
+            webView.loadUrl(APP_URL);
+        }
     }
 
     private static boolean isAppOrigin(Uri url) {
@@ -208,10 +208,82 @@ public class MainActivity extends AppCompatActivity {
             "appassets.androidplatform.net".equals(url.getEncodedAuthority());
     }
 
-    private static boolean isAppPage(String url) {
-        if (url == null) return false;
-        Uri uri = Uri.parse(url);
-        return isAppOrigin(uri) && "/assets/index.html".equals(uri.getEncodedPath());
+    private static boolean isAppPage(String address) {
+        if (address == null) return false;
+        Uri url = Uri.parse(address);
+        if (!isAppOrigin(url)) return false;
+        String path = url.getPath();
+        if (siteAsset(path) == null) return false;
+        String extension = extension(path);
+        return "html".equals(extension) || "htm".equals(extension) || path.endsWith("/") ||
+            (SPA_FALLBACK && extension.isEmpty());
+    }
+
+    private static String siteAsset(String path) {
+        if (path == null || !path.startsWith("/") || path.indexOf('\\') >= 0 ||
+                path.indexOf(0) >= 0) return null;
+        String relative = path.substring(1);
+        if (relative.isEmpty()) return Uri.decode(ENTRY_PATH.substring(1));
+        for (String segment : relative.split("/")) {
+            if (segment.isEmpty() || segment.startsWith(".")) return null;
+        }
+        return relative.endsWith("/") ? relative + "index.html" : relative;
+    }
+
+    private static String extension(String path) {
+        int dot = path.lastIndexOf('.');
+        return dot > path.lastIndexOf('/') ? path.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+    }
+
+    private WebResourceResponse serveLocalRequest(WebResourceRequest request) {
+        if (!"GET".equals(request.getMethod())) return statusResponse(405, "Method Not Allowed");
+        String path = request.getUrl().getPath();
+        String asset = siteAsset(path);
+        if (asset == null) return statusResponse(404, "Not Found");
+        try {
+            return openSiteAsset(asset);
+        } catch (IOException missing) {
+            if (SPA_FALLBACK && request.isForMainFrame() && extension(path).isEmpty()) {
+                try {
+                    return openSiteAsset(Uri.decode(ENTRY_PATH.substring(1)));
+                } catch (IOException e) {
+                    Log.e(TAG, "Could not open the app entry page", e);
+                }
+            }
+            return statusResponse(404, "Not Found");
+        }
+    }
+
+    private WebResourceResponse openSiteAsset(String asset) throws IOException {
+        String mime = mimeType(asset);
+        String encoding = (mime.startsWith("text/") || mime.contains("json") ||
+            mime.equals("application/javascript") || mime.equals("image/svg+xml")) ? "UTF-8" : null;
+        return new WebResourceResponse(mime, encoding, getAssets().open("site/" + asset));
+    }
+
+    private static String mimeType(String asset) {
+        String extension = extension(asset);
+        switch (extension) {
+            case "js":
+            case "mjs":
+                return "application/javascript";
+            case "webmanifest":
+                return "application/manifest+json";
+            case "wasm":
+                return "application/wasm";
+            case "avif":
+                return "image/avif";
+            case "woff2":
+                return "font/woff2";
+            default:
+                String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+                return type != null ? type : "application/octet-stream";
+        }
+    }
+
+    private static WebResourceResponse statusResponse(int status, String reason) {
+        return new WebResourceResponse("text/plain", "UTF-8", status, reason, Collections.emptyMap(),
+            new ByteArrayInputStream(reason.getBytes(StandardCharsets.UTF_8)));
     }
 
     // The bundled app and its isolated previews require JavaScript.
@@ -305,7 +377,7 @@ public class MainActivity extends AppCompatActivity {
         preview.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !"https".equals(request.getUrl().getScheme());
+                return !NETWORK_ENABLED || !"https".equals(request.getUrl().getScheme());
             }
         });
         FrameLayout container = new FrameLayout(this);
@@ -549,6 +621,12 @@ public class MainActivity extends AppCompatActivity {
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show();
             }
         });
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        webView.saveState(state);
     }
 
     @Override

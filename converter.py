@@ -1,21 +1,22 @@
-"""
-HTML to APK Builder  v4.0
-Developed by SANTHOSH A
+"""Build an Android APK from a static website or a single HTML file."""
 
-NEW IN v4.0:
-  - Interactive setup wizard on every run
-  - Auto-generates App Name + Package ID from your HTML <title> tag
-  - You can accept the suggestion or type your own values
-  - Version number and author domain also prompted
-  - All v3.0 fixes retained (no compile errors, downloads, live preview)
-"""
-
-import json, logging, os, platform, re, shutil, stat, subprocess, sys, tempfile, time
+import argparse
+import json
+import logging
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime
 from html import unescape
 from html.parser import HTMLParser
+from urllib.parse import quote
 from xml.sax.saxutils import escape as xml_escape
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -35,9 +36,45 @@ MIN_SDK      = 24
 TARGET_SDK   = 34
 COMPILE_SDK  = 34
 
-BANNER = """
+BUILDER_VERSION = "5.0"
+
+WEB_EXTENSIONS = frozenset("""
+    .html .htm .css .js .mjs .json .webmanifest .wasm
+    .svg .png .jpg .jpeg .gif .webp .avif .ico .bmp
+    .woff .woff2 .ttf .otf
+    .mp3 .wav .ogg .oga .m4a .mp4 .m4v .webm .ogv .vtt
+    .txt .csv .pdf .xml
+""".split())
+SKIPPED_DIRECTORIES = {"node_modules", "__pycache__"}
+SKIPPED_FILES = {"package.json", "package-lock.json", "composer.json", "composer.lock"}
+
+
+@dataclass(frozen=True)
+class WebProject:
+    root: Path
+    entry: Path
+    assets: tuple[Path, ...]
+
+    @property
+    def entry_url(self) -> str:
+        return "/" + quote(self.entry.as_posix())
+
+
+@dataclass(frozen=True)
+class AppOptions:
+    name: str
+    package: str
+    version_name: str
+    version_code: int
+    orientation: str = "auto"
+    offline: bool = False
+    spa: bool = False
+    icon: Path | None = None
+
+
+BANNER = f"""
 +--------------------------------------------------------------+
-|         HTML  ->  APK  Builder   v4.0                       |
+|         HTML  ->  APK  Builder   v{BUILDER_VERSION}                       |
 |         Developed by SANTHOSH A                             |
 +--------------------------------------------------------------+
 """
@@ -45,18 +82,22 @@ BANNER = """
 # ─────────────────────────────────────────────────────────────────────────────
 # LOGGING
 # ─────────────────────────────────────────────────────────────────────────────
-LOG_DIR.mkdir(parents=True, exist_ok=True)
-_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-log_file = LOG_DIR / f"build_{_ts}.log"
-logging.basicConfig(
-    level=logging.DEBUG,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.FileHandler(log_file, encoding="utf-8"),
-        logging.StreamHandler(sys.stdout),
-    ],
-)
 log = logging.getLogger("apk_builder")
+
+
+def configure_logging() -> Path:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    log_file = LOG_DIR / f"build_{timestamp}.log"
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        handlers=[
+            logging.FileHandler(log_file, encoding="utf-8"),
+            logging.StreamHandler(sys.stdout),
+        ],
+    )
+    return log_file
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -247,11 +288,19 @@ BRIDGE_JS = r"""
 # STEP 3  —  ANDROID FILE GENERATORS
 # ─────────────────────────────────────────────────────────────────────────────
 
-def gen_manifest() -> str:
+def gen_manifest(options: AppOptions) -> str:
+    internet_permission = (
+        '    <uses-permission android:name="android.permission.INTERNET" />\n'
+        if not options.offline else ""
+    )
+    orientation = (
+        f'            android:screenOrientation="{options.orientation}"\n'
+        if options.orientation != "auto" else ""
+    )
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
-        '    <uses-permission android:name="android.permission.INTERNET" />\n'
+        + internet_permission +
         '\n'
         '    <application\n'
         '        android:allowBackup="true"\n'
@@ -265,6 +314,7 @@ def gen_manifest() -> str:
         '        <activity\n'
         '            android:name=".MainActivity"\n'
         '            android:exported="true"\n'
+        + orientation +
         '            android:windowSoftInputMode="adjustResize"\n'
         '            android:configChanges="orientation|screenSize|keyboardHidden|keyboard">\n'
         '            <intent-filter>\n'
@@ -279,10 +329,13 @@ def gen_manifest() -> str:
     )
 
 
-def gen_main_activity(pkg: str) -> str:
+def gen_main_activity(web: WebProject, options: AppOptions) -> str:
     template = BASE_DIR / "android_template" / "MainActivity.java"
-    return template.read_text(encoding="utf-8").replace(
-        "package com.santhosh.template;", "package " + pkg + ";", 1
+    return (template.read_text(encoding="utf-8")
+        .replace("package com.santhosh.template;", "package " + options.package + ";", 1)
+        .replace('"__APP_ENTRY_PATH__"', json.dumps(web.entry_url), 1)
+        .replace("/* SPA_FALLBACK */ false", str(options.spa).lower(), 1)
+        .replace("/* NETWORK_ENABLED */ true", str(not options.offline).lower(), 1)
     )
 
 
@@ -461,64 +514,91 @@ def gen_gradle_wrapper_props() -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# WINDOWS-SAFE DIRECTORY REMOVAL
-# ─────────────────────────────────────────────────────────────────────────────
-def _force_remove(func, path, exc_info):
-    try:
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
-        func(path)
-    except Exception as e:
-        log.debug("Force-remove fallback failed for %s: %s" % (path, e))
+
+def discover_web_project(source: Path, entry: Path | None) -> WebProject:
+    source = source.expanduser().resolve()
+    if source.is_relative_to(BUILD_DIR):
+        raise ValueError("Choose input outside the generated Android project.")
+    if source.is_file():
+        if entry is not None or source.suffix.lower() not in {".html", ".htm"}:
+            raise ValueError("--entry requires a website folder, or pass a single HTML file to --input.")
+        if source.name.startswith("."):
+            raise ValueError("The HTML file must have a visible filename.")
+        return WebProject(source.parent, Path(source.name), (Path(source.name),))
+
+    if not source.is_dir():
+        raise ValueError(f"Website input does not exist: {source}")
+    if BUILD_DIR.is_relative_to(source):
+        raise ValueError("Choose a website folder separate from the generated Android project.")
+    entry = entry or Path("index.html")
+    if entry.is_absolute() or entry.anchor or any(part == ".." for part in entry.parts):
+        raise ValueError("--entry must be an HTML path relative to the website folder.")
+
+    assets = []
+    names = set()
+    for directory, subdirs, filenames in os.walk(source, followlinks=False):
+        folder = Path(directory)
+        subdirs[:] = sorted(
+            name for name in subdirs
+            if not name.startswith(".") and name.lower() not in SKIPPED_DIRECTORIES
+            and (folder / name).resolve() == folder / name
+        )
+        for name in sorted(filenames):
+            asset = folder / name
+            if (name.startswith(".") or name.lower() in SKIPPED_FILES or
+                    asset.suffix.lower() not in WEB_EXTENSIONS or not asset.is_file() or
+                    asset.resolve() != asset):
+                continue
+            relative = asset.relative_to(source)
+            portable_name = relative.as_posix().casefold()
+            if portable_name in names:
+                raise ValueError(f"Website files differ only by case: {relative}")
+            names.add(portable_name)
+            assets.append(relative)
+    actual_entry = next((asset for asset in assets if asset == entry), None)
+    if actual_entry is None or actual_entry.suffix.lower() not in {".html", ".htm"}:
+        raise ValueError(f"Website entry page is missing or excluded: {source / entry}")
+    return WebProject(source, actual_entry, tuple(assets))
 
 
-def robust_rmtree(path: Path, retries: int = 5, delay: float = 0.5):
-    if not path.exists():
-        return
-    if platform.system() == "Windows":
-        try:
-            raw = str(path.resolve())
-            if not raw.startswith("\\\\?\\"):
-                raw = "\\\\?\\" + raw
-            path = Path(raw)
-        except Exception:
-            pass
-    for attempt in range(1, retries + 1):
-        try:
-            shutil.rmtree(path, onerror=_force_remove)
-            if not path.exists():
-                return
-        except Exception as e:
-            log.debug("rmtree attempt %d/%d failed: %s" % (attempt, retries, e))
-            if attempt < retries:
-                time.sleep(delay)
-    if path.exists():
-        tombstone = path.parent / (path.name + "_old_" + str(int(time.time())))
-        try:
-            path.rename(tombstone)
-            log.warning("Could not delete old build dir; renamed to: " + tombstone.name)
-            log.warning("You can delete it manually later.")
-        except Exception as e:
-            log.warning("Could not rename old build dir: %s — will overwrite files." % e)
+def validate_icon(icon: Path) -> Path:
+    icon = icon.expanduser().resolve()
+    with icon.open("rb") as image:
+        header = image.read(24)
+    if (len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n"
+            or header[8:16] != b"\x00\x00\x00\rIHDR"):
+        raise ValueError("The launcher icon must be a PNG image.")
+    width = int.from_bytes(header[16:20], "big")
+    height = int.from_bytes(header[20:24], "big")
+    if width != height or not 1 <= width <= 1024:
+        raise ValueError("Use a square launcher icon up to 1024 by 1024 pixels.")
+    return icon
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# STEP 4  —  BUILD PROJECT TREE
-# ─────────────────────────────────────────────────────────────────────────────
-def build_android_project(features: dict, html_path: Path,
-                           pkg: str = PACKAGE_NAME,
-                           app_name: str = APP_NAME,
-                           version_name: str = VERSION_NAME,
-                           version_code: int = VERSION_CODE) -> Path:
-    log.info("=== STEP 3: Building Android project structure ===")
-    proj = BUILD_DIR
-    if proj.resolve() != proj.absolute():
+def build_android_project(web: WebProject, options: AppOptions) -> Path:
+    log.info("Generating the Android project")
+    if BUILD_DIR.resolve() != BUILD_DIR.absolute():
         raise OSError("The Android build directory points outside the expected path")
-    if proj.exists():
-        log.info("   Cleaning previous build directory...")
-        robust_rmtree(proj)
-        if proj.exists():
-            raise OSError("Cannot replace the previous Android build directory")
+    BUILD_DIR.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".android-project-", dir=BUILD_DIR.parent, ignore_cleanup_errors=True
+    ) as stage:
+        staged_project = Path(stage) / "project"
+        write_android_project(staged_project, web, options)
+        previous_project = Path(stage) / "previous"
+        if BUILD_DIR.exists():
+            BUILD_DIR.rename(previous_project)
+        try:
+            staged_project.rename(BUILD_DIR)
+        except OSError:
+            if previous_project.exists():
+                previous_project.rename(BUILD_DIR)
+            raise
+    return BUILD_DIR
 
+
+def write_android_project(proj: Path, web: WebProject, options: AppOptions) -> None:
+    pkg = options.package
     pkg_path = pkg.replace(".", "/")
 
     dirs = [
@@ -527,7 +607,7 @@ def build_android_project(features: dict, html_path: Path,
         proj / "app/src/main/res/layout",
         proj / "app/src/main/res/values",
         proj / "app/src/main/res/xml",
-        proj / "app/src/main/assets",
+        proj / "app/src/main/assets/site",
         proj / "gradle/wrapper",
     ]
     for d in dirs:
@@ -539,23 +619,29 @@ def build_android_project(features: dict, html_path: Path,
 
     # Java source
     w(proj / "app/src/main/java" / pkg_path / "MainActivity.java",
-      gen_main_activity(pkg))
+      gen_main_activity(web, options))
 
     # Manifest
     w(proj / "app/src/main/AndroidManifest.xml",
-      gen_manifest())
+      gen_manifest(options))
 
     # Resources
-    w(proj / "app/src/main/res/drawable/ic_launcher.xml",       gen_launcher_icon())
+    if options.icon:
+        icon_dir = proj / "app/src/main/res/drawable-nodpi"
+        icon_dir.mkdir()
+        shutil.copyfile(options.icon, icon_dir / "ic_launcher.png")
+    else:
+        w(proj / "app/src/main/res/drawable/ic_launcher.xml", gen_launcher_icon())
+        w(proj / "app/src/main/res/values/colors.xml", gen_colors())
     w(proj / "app/src/main/res/layout/activity_main.xml",       gen_layout())
     w(proj / "app/src/main/res/values/styles.xml",               gen_styles())
     w(proj / "app/src/main/res/values/colors.xml",               gen_colors())
     w(proj / "app/src/main/res/xml/network_security_config.xml", gen_network_security())
-    w(proj / "app/src/main/res/values/strings.xml",              gen_strings(app_name))
+    w(proj / "app/src/main/res/values/strings.xml",              gen_strings(options.name))
 
     # Gradle
-    w(proj / "app/build.gradle",          gen_build_gradle(pkg, version_name, version_code))
-    w(proj / "settings.gradle",           gen_settings_gradle(app_name))
+    w(proj / "app/build.gradle",          gen_build_gradle(pkg, options.version_name, options.version_code))
+    w(proj / "settings.gradle",           gen_settings_gradle(options.name))
     w(proj / "build.gradle",              gen_root_build_gradle())
     w(proj / "gradle.properties",         gen_gradle_properties())
     w(proj / "app/proguard-rules.pro",    gen_proguard())
@@ -567,14 +653,17 @@ def build_android_project(features: dict, html_path: Path,
     shutil.copy2(wrapper / "gradlew.bat", proj / "gradlew.bat")
     shutil.copy2(wrapper / "gradle-wrapper.jar", proj / "gradle/wrapper/gradle-wrapper.jar")
 
-    # Assets: HTML + JS bridge
-    shutil.copy2(html_path, proj / "app/src/main/assets/index.html")
-    w(proj / "app/src/main/assets/bridge.js", BRIDGE_JS)
+    assets_dir = proj / "app/src/main/assets"
+    for relative in web.assets:
+        source = web.root / relative
+        if source.resolve() != source:
+            raise OSError(f"Website file was redirected while building: {source}")
+        target = assets_dir / "site" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    w(assets_dir / "bridge.js", BRIDGE_JS)
+    log.info("Bundled %d website files. Start page: %s", len(web.assets), web.entry.as_posix())
 
-    log.info("   Copied HTML  -> assets/index.html")
-    log.info("   Wrote bridge -> assets/bridge.js")
-    log.info("   Android project structure created OK")
-    return proj
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -596,7 +685,7 @@ def find_sdk() -> Path | None:
     return None
 
 
-def compile_apk(project_dir: Path) -> bool:
+def compile_apk(project_dir: Path, dest: Path) -> bool:
     log.info("=== STEP 4: Compiling APK ===")
     sdk = find_sdk()
     if sdk:
@@ -632,11 +721,10 @@ def compile_apk(project_dir: Path) -> bool:
         log.error("Gradle completed without producing app-debug.apk.")
         return False
 
-    dest = OUTPUT_DIR / "app.apk"
     cache = None
     try:
-        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=OUTPUT_DIR, suffix=".tmp", delete=False) as tmp:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".tmp", delete=False) as tmp:
             cache = Path(tmp.name)
             with apk.open("rb") as source:
                 shutil.copyfileobj(source, tmp)
@@ -654,25 +742,27 @@ def compile_apk(project_dir: Path) -> bool:
 # ─────────────────────────────────────────────────────────────────────────────
 # STEP 6  —  SUMMARY
 # ─────────────────────────────────────────────────────────────────────────────
-def print_summary(features: dict, project_dir: Path, apk_built: bool,
-                  app_name: str = APP_NAME, package_name: str = PACKAGE_NAME):
+def print_summary(features: dict, project_dir: Path, options: AppOptions,
+                  apk: Path | None, log_file: Path) -> None:
     log.info("")
     log.info("=" * 62)
-    log.info("  BUILD SUMMARY  —  HTML to APK Builder v4.0")
+    log.info("  BUILD SUMMARY  —  HTML to APK Builder v%s", BUILDER_VERSION)
     log.info("=" * 62)
-    log.info("  Package  : " + package_name)
-    log.info("  App Name : " + app_name)
+    log.info("  Package  : " + options.package)
+    log.info("  App Name : " + options.name)
     log.info("  Min SDK  : " + str(MIN_SDK) + "  (Android 7.0+)")
     log.info("  Target   : API " + str(TARGET_SDK))
+    log.info("  Network  : %s", "offline" if options.offline else "HTTPS enabled")
+    log.info("  Routing  : %s", "single-page app" if options.spa else "static files")
     log.info("")
-    log.info("  Detected capabilities:")
+    log.info("  Detected in the start page:")
     for k, v in features.items():
         if isinstance(v, bool) and v:
             log.info("    YES  " + k)
     log.info("")
-    if apk_built:
-        log.info("  APK: " + str(OUTPUT_DIR / "app.apk"))
-        log.info("  Install: adb install output/app.apk")
+    if apk is not None:
+        log.info("  APK: %s", apk)
+        log.info('  Install: adb install "%s"', apk)
     else:
         log.info("  Open in Android Studio: " + str(project_dir))
         log.info("  Then: Build > Build APK(s)")
@@ -751,90 +841,59 @@ def validate_package(pkg: str) -> bool:
     return all(re.fullmatch(r"[a-z][a-z0-9_]*", part) and part not in reserved for part in parts)
 
 
-def run_app_wizard(html_path: Path):
-    """
-    Interactive wizard that auto-suggests App Name and Package ID
-    from the HTML <title>, then lets the user confirm or override.
-    Returns (app_name, package_name, version_name, version_code).
-    """
-    print()
-    print("  +----------------------------------------------------------+")
-    print("  |   APP IDENTITY SETUP                                     |")
-    print("  |   Press Enter to accept a suggestion, or type your own   |")
-    print("  +----------------------------------------------------------+")
-    print()
+def default_package(app_name: str) -> str:
+    slug = slugify(app_name)
+    package = make_package_id("santhosh", slug)
+    return package if validate_package(package) else make_package_id("santhosh", "app" + slug)
 
-    # ── Suggest App Name from <title> ─────────────────────────
-    html_title = extract_title_from_html(html_path)
-    suggested_name = html_title if html_title else "MyWebApp"
-    print("  Detected HTML title: \"%s\"" % (html_title if html_title else "(none found)"))
-    print()
 
-    app_name = prompt("App Name", suggested_name)
-    if not app_name:
-        app_name = suggested_name
+def default_version_code(version_name: str) -> int:
+    digits = re.sub(r"[^0-9]", "", version_name)
+    return max(1, int(digits[:4] or "1"))
 
-    # ── Suggest Package ID from app name ──────────────────────
-    app_slug      = slugify(app_name)
-    suggested_pkg = make_package_id("santhosh", app_slug)
-    if not validate_package(suggested_pkg):
-        suggested_pkg = make_package_id("santhosh", "app" + app_slug)
 
-    print()
-    print("  Auto-generated Package ID: %s" % suggested_pkg)
-
+def run_app_wizard(args: argparse.Namespace, default_name: str, output: Path) -> bool:
+    print("\nApp identity setup. Press Enter to accept each default.\n")
+    args.name = prompt("App Name", args.name or default_name)
+    default_id = args.package or default_package(args.name)
     while True:
-        pkg = prompt("Package ID", suggested_pkg)
-        if not pkg:
-            pkg = suggested_pkg
-        # Sanitize: lowercase, remove spaces
-        pkg = pkg.lower().replace(" ", "").replace("-", "_")
-        if validate_package(pkg):
+        args.package = prompt("Package ID", default_id).lower().replace(" ", "").replace("-", "_")
+        if validate_package(args.package):
             break
-        print("  [!] Invalid package ID. Use format like: com.yourname.appname")
-        print("      Only lowercase letters, digits, underscores. At least 2 parts.")
-
-    # ── Version ───────────────────────────────────────────────
-    print()
-    version_name = prompt("Version Name", "1.0")
-    if not version_name:
-        version_name = "1.0"
-
+        print("  Use a valid Android package ID such as com.yourname.appname.")
+        default_id = default_package(args.name)
+    args.version_name = prompt("Version Name", args.version_name)
+    version_code = args.version_code or default_version_code(args.version_name)
+    print(f"\n  {args.name} ({args.package}), {args.version_name} (code {version_code})")
+    print(f"  {'Android project' if args.project_only else 'Output APK'}: "
+          f"{BUILD_DIR if args.project_only else output}")
     try:
-        # Derive version code from version name digits
-        digits = re.sub(r'[^0-9]', '', version_name)
-        version_code = max(1, int(digits[:4])) if digits else 1
-    except Exception:
-        version_code = 1
-
-    # ── Confirm ───────────────────────────────────────────────
-    print()
-    print("  +----------------------------------------------------------+")
-    print("  |   BUILD CONFIGURATION                                    |")
-    print("  +----------------------------------------------------------+")
-    print("  App Name    : " + app_name)
-    print("  Package ID  : " + pkg)
-    print("  Version     : " + version_name + "  (code: " + str(version_code) + ")")
-    print("  Output APK  : output/app.apk")
-    print()
-
-    try:
-        confirm = input("  Proceed with build? [Y/n]: ").strip().lower()
+        return input("  Proceed with build? [Y/n]: ").strip().lower() in {"", "y", "yes"}
     except (EOFError, KeyboardInterrupt):
-        confirm = "n"
-
-    if confirm in ("n", "no"):
-        print()
-        print("  Build cancelled.")
-        sys.exit(0)
-
-    print()
-    return app_name, pkg, version_name, version_code
+        return False
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# MAIN
-# ─────────────────────────────────────────────────────────────────────────────
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=BUILDER_VERSION)
+    parser.add_argument("--input", type=Path, default=INPUT_DIR,
+                        help="website folder or a single HTML file (default: input_project)")
+    parser.add_argument("--entry", type=Path, help="start page relative to the website folder (default: index.html)")
+    parser.add_argument("--name", help="app label (default: HTML title)")
+    parser.add_argument("--package", help="Android package ID (default: derived from the app name)")
+    parser.add_argument("--version-name", default=VERSION_NAME, help="visible app version (default: 1.0)")
+    parser.add_argument("--version-code", type=int, help="positive Android version code")
+    parser.add_argument("--output", type=Path, default=OUTPUT_DIR / "app.apk", help="destination APK path")
+    parser.add_argument("--icon", type=Path, help="square PNG launcher icon, up to 1024 by 1024 pixels")
+    parser.add_argument("--orientation", choices=("auto", "portrait", "landscape"), default="auto",
+                        help="screen orientation (default: auto)")
+    parser.add_argument("--offline", action="store_true", help="omit the app's Internet permission")
+    parser.add_argument("--spa", action="store_true", help="serve the entry page for client-side navigation routes")
+    parser.add_argument("--project-only", action="store_true", help="generate the Android Studio project without compiling")
+    parser.add_argument("--interactive", action="store_true", help="open the setup wizard")
+    return parser
+
+
 @contextmanager
 def build_lock():
     # OS locks are released even when the converter exits unexpectedly.
@@ -851,42 +910,57 @@ def build_lock():
         yield
 
 
-def main():
-    print(BANNER)
-
-    html_path = INPUT_DIR / "index.html"
-    if not html_path.exists():
-        log.error("Missing: " + str(html_path))
-        log.error("Place your index.html inside input_project/ and re-run.")
-        sys.exit(1)
-
-    # Run the interactive wizard — get app identity from user
-    app_name, package_name, version_name, version_code = run_app_wizard(html_path)
-
-    log.info("Input   : " + str(html_path))
-    log.info("App     : " + app_name)
-    log.info("Package : " + package_name)
-    log.info("Version : " + version_name)
-    log.info("")
-
-    features    = analyze_html(html_path)
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    parser = build_parser()
+    args = parser.parse_args(argv)
     try:
-        with build_lock():
-            project_dir = build_android_project(
-                features, html_path,
-                pkg=package_name,
-                app_name=app_name,
-                version_name=version_name,
-                version_code=version_code,
-            )
-            apk_built = compile_apk(project_dir)
+        log_file = configure_logging()
     except OSError as exc:
-        log.error("Could not complete the build. Check for another running build or a locked file. %s", exc)
+        print(f"Cannot open the build log: {exc}", file=sys.stderr)
         return 1
-    print_summary(features, project_dir, apk_built, app_name, package_name)
-    return 0 if apk_built else 1
+    try:
+        web = discover_web_project(args.input, args.entry)
+        output = args.output.expanduser().resolve()
+        if not args.project_only and (output.suffix.lower() != ".apk" or output.is_relative_to(BUILD_DIR)):
+            raise ValueError("--output must be an .apk path outside the generated project.")
+        icon = validate_icon(args.icon) if args.icon else None
+        default_name = extract_title_from_html(web.root / web.entry) or APP_NAME
+        if args.interactive or not argv:
+            print(BANNER)
+            if not run_app_wizard(args, default_name, output):
+                print("Build cancelled.")
+                return 0
+        name = args.name if args.name is not None else default_name
+        package = args.package if args.package is not None else default_package(name)
+        version_code = args.version_code if args.version_code is not None else default_version_code(args.version_name)
+        for label, value in (("App name", name), ("Version name", args.version_name)):
+            if not value.strip() or any(ord(char) < 32 for char in value):
+                raise ValueError(f"{label} must contain visible text on one line.")
+        if not validate_package(package):
+            raise ValueError("Use a valid Android package ID such as com.yourname.appname.")
+        if not 1 <= version_code <= 2_100_000_000:
+            raise ValueError("--version-code must be between 1 and 2100000000.")
+        options = AppOptions(
+            name=name,
+            package=package,
+            version_name=args.version_name,
+            version_code=version_code,
+            orientation=args.orientation,
+            offline=args.offline,
+            spa=args.spa,
+            icon=icon,
+        )
+        features = analyze_html(web.root / web.entry)
+        with build_lock():
+            project_dir = build_android_project(web, options)
+            apk_built = not args.project_only and compile_apk(project_dir, output)
+    except (OSError, ValueError) as exc:
+        log.error("%s", exc)
+        return 1
+    print_summary(features, project_dir, options, output if apk_built else None, log_file)
+    return 0 if args.project_only or apk_built else 1
 
 
 if __name__ == "__main__":
     sys.exit(main())
-
