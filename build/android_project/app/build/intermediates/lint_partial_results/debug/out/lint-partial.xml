@@ -12,7 +12,7 @@
     <map id="UnusedResources">
         <entry
             name="model"
-            string="color[ic_launcher_background(U)],drawable[ic_launcher(U)],id[webview(U)],layout[activity_main(U)],string[app_name(U)],style[Theme_AppCompat_Light_NoActionBar(R),AppTheme(U)],xml[network_security_config(U)];1^0,6^5;;;"/>
+            string="color[ic_launcher_background(U)],drawable[ic_launcher(U)],id[webview(U)],layout[activity_main(U)],string[app_name(U)],style[Theme_AppCompat_Light_NoActionBar(R),AppTheme(U)],xml[network_security_config(U),web_capture_paths(U)];1^0,6^5;;;"/>
     </map>
 
 </incidents>

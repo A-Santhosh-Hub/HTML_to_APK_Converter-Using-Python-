@@ -22,6 +22,14 @@
             </intent-filter>
         </activity>
 
+        <provider
+            android:name=".CaptureFileProvider"
+            android:authorities="${applicationId}.webcapture"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/web_capture_paths" />
+        </provider>
     </application>
 
 </manifest>

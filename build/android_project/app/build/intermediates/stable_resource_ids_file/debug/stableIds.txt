@@ -5315,6 +5315,7 @@ com.santhosh.mywebapp:color/material_harmonized_color_on_error_container = 0x7f0
 com.santhosh.mywebapp:id/filled = 0x7f0800a3
 com.santhosh.mywebapp:attr/materialCalendarHeaderTitle = 0x7f0302ba
 com.santhosh.mywebapp:attr/layout_scrollInterpolator = 0x7f03028a
+com.santhosh.mywebapp:xml/web_capture_paths = 0x7f110001
 com.santhosh.mywebapp:color/material_personalized_color_secondary_text = 0x7f050292
 com.santhosh.mywebapp:color/m3_sys_color_light_inverse_primary = 0x7f0501cd
 com.santhosh.mywebapp:attr/iconTint = 0x7f030210

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Device Access Demo</title>
+  <link rel="stylesheet" href="demo.css">
+  <script src="device.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Device access demo</h1>
+    <section>
+      <h2>Import files</h2>
+      <label>Choose images <input id="images" type="file" accept="image/*" multiple></label>
+      <label>Choose documents <input id="documents" type="file" accept=".pdf,.txt" multiple></label>
+      <label>Take a photo <input id="photo" type="file" accept="image/*" capture="environment"></label>
+      <p id="files" role="status"></p>
+      <div id="previews"></div>
+    </section>
+    <section>
+      <h2>Camera and microphone</h2>
+      <div class="buttons">
+        <button id="camera">Start camera</button>
+        <button id="microphone">Start microphone</button>
+        <button id="stop">Stop capture</button>
+      </div>
+      <video id="viewfinder" playsinline autoplay muted hidden></video>
+      <p id="media" role="status"></p>
+    </section>
+    <section>
+      <h2>Location</h2>
+      <label for="high-accuracy">Use high-accuracy location</label>
+      <input id="high-accuracy" type="checkbox">
+      <button id="locate">Get current location</button>
+      <p id="location" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>

@@ -15,9 +15,11 @@ import android.os.Process;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
 import android.webkit.MimeTypeMap;
+import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -45,7 +47,6 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -60,7 +61,6 @@ public class MainActivity extends AppCompatActivity {
     private static final String APP_URL = APP_ORIGIN + ENTRY_PATH;
     private static final boolean SPA_FALLBACK = false;
     private static final boolean NETWORK_ENABLED = true;
-    private static final int PICK_FILE = 1001;
     private static final int SAVE_FILE = 1002;
     private static final int MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024;
     private static final int MAX_BRIDGE_CHARS = MAX_DOWNLOAD_BYTES * 4 / 3 + 4096;
@@ -69,7 +69,8 @@ public class MainActivity extends AppCompatActivity {
         1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(2)
     );
     private WebView webView;
-    private ValueCallback<Uri[]> fileCallback;
+    private WebPermissions permissions;
+    private WebFileChooser fileChooser;
     private byte[] pendingSave;
     private AlertDialog previewDialog;
     private AlertDialog downloadDialog;
@@ -79,10 +80,13 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         webView = findViewById(R.id.webview);
+        permissions = new WebPermissions(this);
+        fileChooser = new WebFileChooser(this, permissions);
 
         WebSettings settings = webView.getSettings();
         configureWebView(settings);
         settings.setDomStorageEnabled(true);
+        settings.setGeolocationEnabled(WebPermissions.LOCATION);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
@@ -135,22 +139,28 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                              FileChooserParams params) {
-                if (!isAppPage(view.getUrl()) || fileCallback != null) {
-                    callback.onReceiveValue(null);
-                    return true;
-                }
-                Intent picker = params.createIntent()
-                    .setAction(Intent.ACTION_OPEN_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                try {
-                    startActivityForResult(picker, PICK_FILE);
-                    fileCallback = callback;
-                } catch (ActivityNotFoundException | SecurityException e) {
-                    callback.onReceiveValue(null);
-                    toast("File picker unavailable");
-                }
-                return true;
+                return fileChooser.open(params, callback);
+            }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                permissions.onMediaRequest(request);
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                permissions.cancelMediaRequest(request);
+            }
+
+            @Override
+            public void onGeolocationPermissionsShowPrompt(String origin,
+                                                           GeolocationPermissions.Callback callback) {
+                permissions.onLocationRequest(origin, callback);
+            }
+
+            @Override
+            public void onGeolocationPermissionsHidePrompt() {
+                permissions.cancelLocationRequest();
             }
 
             @Override
@@ -203,9 +213,17 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private static boolean isAppOrigin(Uri url) {
-        return "https".equals(url.getScheme()) &&
+    static boolean isAppOrigin(Uri url) {
+        return url != null && "https".equals(url.getScheme()) &&
             "appassets.androidplatform.net".equals(url.getEncodedAuthority());
+    }
+
+    String currentPage() {
+        return webView.getUrl();
+    }
+
+    boolean isDisplayingAppPage() {
+        return !isFinishing() && !isDestroyed() && isAppPage(currentPage());
     }
 
     private static boolean isAppPage(String address) {
@@ -258,7 +276,10 @@ public class MainActivity extends AppCompatActivity {
         String mime = mimeType(asset);
         String encoding = (mime.startsWith("text/") || mime.contains("json") ||
             mime.equals("application/javascript") || mime.equals("image/svg+xml")) ? "UTF-8" : null;
-        return new WebResourceResponse(mime, encoding, getAssets().open("site/" + asset));
+        return new WebResourceResponse(mime, encoding, 200, "OK",
+            Collections.singletonMap("Permissions-Policy",
+                "camera=(self), microphone=(self), geolocation=(self)"),
+            getAssets().open("site/" + asset));
     }
 
     private static String mimeType(String asset) {
@@ -571,7 +592,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private boolean grantedDocument(Uri uri, int access) {
+    boolean grantedDocument(Uri uri, int access) {
         if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) ||
                 uri.getAuthority() == null) return false;
         ProviderInfo provider = getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
@@ -583,21 +604,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == PICK_FILE && fileCallback != null) {
-            ValueCallback<Uri[]> callback = fileCallback;
-            fileCallback = null;
-            ArrayList<Uri> files = new ArrayList<>();
-            if (result == RESULT_OK && data != null && isAppPage(webView.getUrl())) {
-                if (data.getClipData() != null) {
-                    for (int i = 0; i < data.getClipData().getItemCount(); i++) {
-                        Uri uri = data.getClipData().getItemAt(i).getUri();
-                        if (grantedDocument(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)) files.add(uri);
-                    }
-                } else if (grantedDocument(data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
-                    files.add(data.getData());
-                }
-            }
-            callback.onReceiveValue(files.isEmpty() ? null : files.toArray(new Uri[0]));
+        if (request == WebFileChooser.REQUEST_CODE) {
+            fileChooser.onResult(result, data);
         } else if (request == SAVE_FILE && pendingSave != null) {
             byte[] bytes = pendingSave;
             pendingSave = null;
@@ -615,7 +623,13 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void toast(String message) {
+    @Override
+    public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        super.onRequestPermissionsResult(request, names, results);
+        if (request == WebPermissions.REQUEST_CODE) permissions.onRuntimeResult();
+    }
+
+    void toast(String message) {
         runOnUiThread(() -> {
             if (!isFinishing() && !isDestroyed()) {
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -637,10 +651,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        if (fileCallback != null) {
-            fileCallback.onReceiveValue(null);
-            fileCallback = null;
-        }
+        fileChooser.finish(null);
+        permissions.dispose();
         if (previewDialog != null) previewDialog.dismiss();
         if (downloadDialog != null) downloadDialog.dismiss();
         pendingSave = null;

@@ -7,3 +7,4 @@ layout activity_main
 string app_name
 style AppTheme
 xml network_security_config
+xml web_capture_paths

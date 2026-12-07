@@ -27,6 +27,7 @@ Use `--interactive` with your options to open the wizard. On Linux and macOS, us
 | `--input PATH` | Website folder or single HTML file. File mode packages that file alone. |
 | `--entry PATH` | Choose an HTML start page relative to the website folder. The default is `index.html`. |
 | `--spa` | Serve the entry page for missing, extensionless page routes. Enable this for client-side history routing. |
+| `--permissions MODE` | Use auto, none, or a comma-separated list of camera, microphone, and location. |
 | `--offline` | Remove the app's Internet permission. Bundle dependencies locally for an offline build. |
 | `--icon PATH` | Use a square PNG launcher icon, up to 1024 x 1024 pixels. |
 | `--orientation MODE` | Use `auto`, `portrait`, or `landscape`. The default is `auto`. |
@@ -43,9 +44,29 @@ The builder bundles common static web formats, including HTML, CSS, JavaScript m
 
 Static frontend code runs in the app. Server-side code, build-time source files, and local backend services need their own build or hosting. HTTPS requests from the app remain subject to CORS and the destination site's policies.
 
-## Android file and preview behavior
+## Device permissions and file imports
 
-- File inputs open the system file picker.
+The builder scans the bundled HTML and JavaScript for file controls, media capture, and geolocation. It reports matching files before building. Automatic detection handles common API calls. If the media options are computed at runtime, the scan may enable both camera and microphone. Pass `--permissions camera,microphone,location` to enable an explicit set when calls are generated dynamically or arrive from a script outside the bundled folder. Use `--permissions none` to omit all live device permissions.
+
+| Website feature | Generated Android app |
+| --- | --- |
+| `<input type="file" accept="image/*" multiple>` | Opens the system picker with an image filter and passes the selected files back to the page. File imports use the grants for the selected items. |
+| `<input type="file" accept="image/*" capture>` | Opens the system camera when available and passes the captured photo back as a file. Video capture uses `accept="video/*"`. The picker is available as a fallback. |
+| `<input type="file" webkitdirectory>` | Opens the system folder picker when Android and WebView provide folder chooser support (API 37 and later). Keep a multiple-file option for older devices. |
+| `navigator.mediaDevices.getUserMedia()` | Requests Android camera and microphone permissions when the page asks to use the devices. The app grants only the supported resources requested by a bundled origin. |
+| `navigator.geolocation` | Requests foreground location access when the page asks for it. On supported Android versions, the user can choose approximate or precise location. |
+
+File imports and delegated camera capture work without broad storage permissions. Delegated capture uses the camera app's controls. Preview windows and third-party pages have restricted access to live device permissions. As with other website code, scripts executed by the bundled page share its origin, so include scripts you trust.
+
+To try these features using the included example, build and install the demo APK:
+
+```bash
+python converter.py --input examples/device-access --package com.example.deviceaccess --offline --output output/device-access-demo.apk
+```
+
+
+## Downloads, previews, and app data
+
 - The app supports blob and data downloads. HTTPS downloads ask for confirmation. Downloads are limited to 16 MiB, and Android 7 through 9 opens a system save dialog.
 - The native JavaScript bridge supports downloads and live previews on bundled pages with a current Android System WebView. JavaScript included by the bundled pages runs with their privileges.
 - `localStorage` survives app restarts for builds using the same package and WebView origin. Data from older releases that used a `file://` origin needs a separate migration.

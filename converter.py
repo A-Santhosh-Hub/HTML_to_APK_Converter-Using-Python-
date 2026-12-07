@@ -36,7 +36,7 @@ MIN_SDK      = 24
 TARGET_SDK   = 34
 COMPILE_SDK  = 34
 
-BUILDER_VERSION = "5.0"
+BUILDER_VERSION = "5.1"
 
 WEB_EXTENSIONS = frozenset("""
     .html .htm .css .js .mjs .json .webmanifest .wasm
@@ -47,6 +47,13 @@ WEB_EXTENSIONS = frozenset("""
 """.split())
 SKIPPED_DIRECTORIES = {"node_modules", "__pycache__"}
 SKIPPED_FILES = {"package.json", "package-lock.json", "composer.json", "composer.lock"}
+
+
+DEVICE_PERMISSIONS = {
+    "camera": ("CAMERA",),
+    "microphone": ("RECORD_AUDIO",),
+    "location": ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"),
+}
 
 
 @dataclass(frozen=True)
@@ -70,6 +77,7 @@ class AppOptions:
     offline: bool = False
     spa: bool = False
     icon: Path | None = None
+    permissions: frozenset[str] = frozenset()
 
 
 BANNER = f"""
@@ -187,6 +195,100 @@ class HTMLFeatureDetector(HTMLParser):
             self.features["clipboard"] = True
 
 
+class HTMLDeviceDetector(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.features: set[str] = set()
+        self.scripts: list[str] = []
+        self.inside_script = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        self.scripts.extend(value for name, value in attrs.items() if name.startswith("on") and value)
+        if tag == "script":
+            script_type = (attrs.get("type") or "").lower().strip()
+            self.inside_script = "src" not in attrs and script_type in {
+                "", "module", "text/javascript", "application/javascript",
+            }
+        if tag != "input" or (attrs.get("type") or "").lower() != "file":
+            return
+        self.features.add("file picker")
+        accept = (attrs.get("accept") or "").lower()
+        for kind, extensions in {
+            "image": ("jpg", "jpeg", "png", "gif", "svg", "webp", "heic", "avif"),
+            "video": ("mp4", "m4v", "webm", "mov", "3gp"),
+            "audio": ("mp3", "wav", "m4a", "ogg", "aac", "flac"),
+        }.items():
+            if kind + "/" in accept or any(ext.strip() in {"." + x for x in extensions}
+                                          for ext in accept.split(",")):
+                self.features.add(kind + " import")
+        if "multiple" in attrs:
+            self.features.add("multiple files")
+        if "webkitdirectory" in attrs:
+            self.features.add("folder picker")
+        if "capture" in attrs:
+            self.features.add("media capture input")
+
+    def handle_data(self, data):
+        if self.inside_script:
+            self.scripts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.inside_script = False
+
+
+SIMPLE_MEDIA_OPTIONS = re.compile(
+    r"\s*\{\s*((?:(?:audio|video)\s*:\s*(?:true|false)\s*,\s*)*"
+    r"(?:audio|video)\s*:\s*(?:true|false)\s*,?)\s*\}\s*\)",
+    re.IGNORECASE,
+)
+
+
+def inspect_device_access(web: WebProject) -> dict[str, list[Path]]:
+    report: dict[str, list[Path]] = {}
+    for relative in web.assets:
+        if relative.suffix.lower() not in {".html", ".htm", ".js", ".mjs"}:
+            continue
+        source = web.root / relative
+        if source.resolve() != source:
+            raise OSError(f"Website file was redirected while scanning: {source}")
+        text = source.read_text(encoding="utf-8", errors="replace")
+        detected = set()
+        if relative.suffix.lower() in {".html", ".htm"}:
+            detector = HTMLDeviceDetector()
+            detector.feed(text)
+            detector.close()
+            detected.update(detector.features)
+            text = "\n".join(detector.scripts)
+        if re.search(r"\b(?:navigator\s*(?:\?\.|\.)\s*geolocation|getCurrentPosition\s*\(|watchPosition\s*\()", text):
+            detected.add("location")
+        for call in re.finditer(r"\b(?:getUserMedia|webkitGetUserMedia)\s*\(", text):
+            options = SIMPLE_MEDIA_OPTIONS.match(text, call.end())
+            if options is None:
+                detected.update(("camera", "microphone"))
+                continue
+            for kind in ("audio", "video"):
+                if re.search(rf"\b{kind}\s*:\s*true\b", options[1], re.IGNORECASE):
+                    detected.add("camera" if kind == "video" else "microphone")
+        for feature in sorted(detected):
+            report.setdefault(feature, []).append(relative)
+    return report
+
+
+def parse_permissions(value: str) -> frozenset[str] | None:
+    selection = value.lower().strip()
+    if selection == "auto":
+        return None
+    if selection == "none":
+        return frozenset()
+    permissions = frozenset(part.strip() for part in selection.split(","))
+    invalid = permissions - DEVICE_PERMISSIONS.keys()
+    if invalid:
+        raise argparse.ArgumentTypeError("use auto, none, or a list of camera,microphone,location")
+    return permissions
+
+
 def analyze_html(html_path: Path) -> dict:
     log.info("=== STEP 1: Analyzing HTML file ===")
     content = html_path.read_text(encoding="utf-8", errors="replace")
@@ -293,6 +395,22 @@ def gen_manifest(options: AppOptions) -> str:
         '    <uses-permission android:name="android.permission.INTERNET" />\n'
         if not options.offline else ""
     )
+    device_permissions = "".join(
+        f'    <uses-permission android:name="android.permission.{android}" />\n'
+        for name, permissions in DEVICE_PERMISSIONS.items()
+        if name in options.permissions
+        for android in permissions
+    )
+    optional_hardware = "".join(
+        f'    <uses-feature android:name="android.hardware.{feature}" android:required="false" />\n'
+        for name, features in {
+            "camera": ("camera", "camera.autofocus", "camera.front"),
+            "microphone": ("microphone",),
+            "location": ("location", "location.gps", "location.network"),
+        }.items()
+        if name in options.permissions
+        for feature in features
+    )
     orientation = (
         f'            android:screenOrientation="{options.orientation}"\n'
         if options.orientation != "auto" else ""
@@ -300,7 +418,7 @@ def gen_manifest(options: AppOptions) -> str:
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
-        + internet_permission +
+        + internet_permission + device_permissions + optional_hardware +
         '\n'
         '    <application\n'
         '        android:allowBackup="true"\n'
@@ -323,20 +441,32 @@ def gen_manifest(options: AppOptions) -> str:
         '            </intent-filter>\n'
         '        </activity>\n'
         '\n'
+        '        <provider\n'
+        '            android:name=".CaptureFileProvider"\n'
+        '            android:authorities="${applicationId}.webcapture"\n'
+        '            android:exported="false"\n'
+        '            android:grantUriPermissions="true">\n'
+        '            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"\n'
+        '                android:resource="@xml/web_capture_paths" />\n'
+        '        </provider>\n'
         '    </application>\n'
         '\n'
         '</manifest>\n'
     )
 
 
-def gen_main_activity(web: WebProject, options: AppOptions) -> str:
-    template = BASE_DIR / "android_template" / "MainActivity.java"
-    return (template.read_text(encoding="utf-8")
-        .replace("package com.santhosh.template;", "package " + options.package + ";", 1)
-        .replace('"__APP_ENTRY_PATH__"', json.dumps(web.entry_url), 1)
-        .replace("/* SPA_FALLBACK */ false", str(options.spa).lower(), 1)
-        .replace("/* NETWORK_ENABLED */ true", str(not options.offline).lower(), 1)
-    )
+def gen_java_source(name: str, web: WebProject, options: AppOptions) -> str:
+    source = (BASE_DIR / "android_template" / name).read_text(encoding="utf-8")
+    source = source.replace("package com.example.webapp.template;", "package " + options.package + ";", 1)
+    if name == "MainActivity.java":
+        return (source.replace('"__APP_ENTRY_PATH__"', json.dumps(web.entry_url), 1)
+            .replace("/* SPA_FALLBACK */ false", str(options.spa).lower(), 1)
+            .replace("/* NETWORK_ENABLED */ true", str(not options.offline).lower(), 1))
+    if name == "WebPermissions.java":
+        for permission in DEVICE_PERMISSIONS:
+            source = source.replace(f"/* {permission.upper()} */ false",
+                                    str(permission in options.permissions).lower(), 1)
+    return source
 
 
 def groovy_string(value: str) -> str:
@@ -587,7 +717,10 @@ def build_android_project(web: WebProject, options: AppOptions) -> Path:
         write_android_project(staged_project, web, options)
         previous_project = Path(stage) / "previous"
         if BUILD_DIR.exists():
-            BUILD_DIR.rename(previous_project)
+            try:
+                BUILD_DIR.rename(previous_project)
+            except PermissionError as exc:
+                raise OSError("The generated Android project is in use. Close it in Android Studio and retry.") from exc
         try:
             staged_project.rename(BUILD_DIR)
         except OSError:
@@ -618,8 +751,8 @@ def write_android_project(proj: Path, web: WebProject, options: AppOptions) -> N
         log.debug("   Wrote: " + str(path.relative_to(proj)))
 
     # Java source
-    w(proj / "app/src/main/java" / pkg_path / "MainActivity.java",
-      gen_main_activity(web, options))
+    for name in ("MainActivity.java", "WebPermissions.java", "WebFileChooser.java", "CaptureFileProvider.java"):
+        w(proj / "app/src/main/java" / pkg_path / name, gen_java_source(name, web, options))
 
     # Manifest
     w(proj / "app/src/main/AndroidManifest.xml",
@@ -637,6 +770,8 @@ def write_android_project(proj: Path, web: WebProject, options: AppOptions) -> N
     w(proj / "app/src/main/res/values/styles.xml",               gen_styles())
     w(proj / "app/src/main/res/values/colors.xml",               gen_colors())
     w(proj / "app/src/main/res/xml/network_security_config.xml", gen_network_security())
+    w(proj / "app/src/main/res/xml/web_capture_paths.xml",
+      '<paths><cache-path name="web_capture" path="web-capture/" /></paths>\n')
     w(proj / "app/src/main/res/values/strings.xml",              gen_strings(options.name))
 
     # Gradle
@@ -688,11 +823,7 @@ def find_sdk() -> Path | None:
 def compile_apk(project_dir: Path, dest: Path) -> bool:
     log.info("=== STEP 4: Compiling APK ===")
     sdk = find_sdk()
-    if sdk:
-        log.info("   Android SDK: " + str(sdk))
-        (project_dir / "local.properties").write_text(
-            "sdk.dir=" + sdk.as_posix() + "\n", encoding="utf-8")
-    else:
+    if sdk is None:
         log.warning("   Android SDK not found — skipping Gradle build.")
         log.warning("   Set ANDROID_HOME and re-run, or open the project in Android Studio.")
         return False
@@ -701,11 +832,15 @@ def compile_apk(project_dir: Path, dest: Path) -> bool:
         log.error("Android SDK Platform %s is required to build this project.", COMPILE_SDK)
         return False
 
+    env = os.environ.copy()
+    env.update(ANDROID_HOME=str(sdk.resolve()), ANDROID_SDK_ROOT=str(sdk.resolve()))
+    log.info("   Android SDK: %s", sdk)
     cmd = ["cmd.exe", "/d", "/c", r".\gradlew.bat"] if platform.system() == "Windows" else ["./gradlew"]
-    cmd.extend(["assembleDebug", "--stacktrace"])
+    # Gradle must release generated-project files before the next build can replace them.
+    cmd.extend(["--no-daemon", "--no-watch-fs", "assembleDebug", "--stacktrace"])
     log.info("   Running: " + " ".join(cmd))
     try:
-        result = subprocess.run(cmd, cwd=project_dir, timeout=600)
+        result = subprocess.run(cmd, cwd=project_dir, env=env, timeout=600)
         if result.returncode != 0:
             log.error("   Gradle build FAILED.")
             return False
@@ -754,6 +889,7 @@ def print_summary(features: dict, project_dir: Path, options: AppOptions,
     log.info("  Target   : API " + str(TARGET_SDK))
     log.info("  Network  : %s", "offline" if options.offline else "HTTPS enabled")
     log.info("  Routing  : %s", "single-page app" if options.spa else "static files")
+    log.info("  Device access: %s", ", ".join(sorted(options.permissions)) or "none")
     log.info("")
     log.info("  Detected in the start page:")
     for k, v in features.items():
@@ -852,7 +988,8 @@ def default_version_code(version_name: str) -> int:
     return max(1, int(digits[:4] or "1"))
 
 
-def run_app_wizard(args: argparse.Namespace, default_name: str, output: Path) -> bool:
+def run_app_wizard(args: argparse.Namespace, default_name: str, output: Path,
+                   detected_permissions: frozenset[str]) -> bool:
     print("\nApp identity setup. Press Enter to accept each default.\n")
     args.name = prompt("App Name", args.name or default_name)
     default_id = args.package or default_package(args.name)
@@ -867,6 +1004,14 @@ def run_app_wizard(args: argparse.Namespace, default_name: str, output: Path) ->
     print(f"\n  {args.name} ({args.package}), {args.version_name} (code {version_code})")
     print(f"  {'Android project' if args.project_only else 'Output APK'}: "
           f"{BUILD_DIR if args.project_only else output}")
+    selected = detected_permissions if args.permissions is None else args.permissions
+    print("  Android permissions: " + (", ".join(sorted(selected)) or "none"))
+    if args.permissions is None and selected:
+        permission_choice = prompt("Permissions (auto, none, or comma-separated)", "auto")
+        try:
+            args.permissions = parse_permissions(permission_choice)
+        except argparse.ArgumentTypeError as exc:
+            raise ValueError(str(exc)) from exc
     try:
         return input("  Proceed with build? [Y/n]: ").strip().lower() in {"", "y", "yes"}
     except (EOFError, KeyboardInterrupt):
@@ -887,6 +1032,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--icon", type=Path, help="square PNG launcher icon, up to 1024 by 1024 pixels")
     parser.add_argument("--orientation", choices=("auto", "portrait", "landscape"), default="auto",
                         help="screen orientation (default: auto)")
+    parser.add_argument("--permissions", type=parse_permissions,
+                        help="auto (default), none, or comma-separated camera,microphone,location")
     parser.add_argument("--offline", action="store_true", help="omit the app's Internet permission")
     parser.add_argument("--spa", action="store_true", help="serve the entry page for client-side navigation routes")
     parser.add_argument("--project-only", action="store_true", help="generate the Android Studio project without compiling")
@@ -926,9 +1073,15 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--output must be an .apk path outside the generated project.")
         icon = validate_icon(args.icon) if args.icon else None
         default_name = extract_title_from_html(web.root / web.entry) or APP_NAME
+        audit = inspect_device_access(web)
+        detected_permissions = frozenset(audit.keys() & DEVICE_PERMISSIONS.keys())
+        for feature, files in sorted(audit.items()):
+            examples = ", ".join(path.as_posix() for path in files[:5])
+            suffix = f" and {len(files) - 5} more" if len(files) > 5 else ""
+            log.info("Website device feature %s: %s%s", feature, examples, suffix)
         if args.interactive or not argv:
             print(BANNER)
-            if not run_app_wizard(args, default_name, output):
+            if not run_app_wizard(args, default_name, output, detected_permissions):
                 print("Build cancelled.")
                 return 0
         name = args.name if args.name is not None else default_name
@@ -950,6 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
             offline=args.offline,
             spa=args.spa,
             icon=icon,
+            permissions=detected_permissions if args.permissions is None else args.permissions,
         )
         features = analyze_html(web.root / web.entry)
         with build_lock():

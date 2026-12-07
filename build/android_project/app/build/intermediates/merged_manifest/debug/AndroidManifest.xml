@@ -40,6 +40,15 @@
         </activity>
 
         <provider
+            android:name="com.santhosh.mywebapp.CaptureFileProvider"
+            android:authorities="com.santhosh.mywebapp.webcapture"
+            android:exported="false"
+            android:grantUriPermissions="true" >
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/web_capture_paths" />
+        </provider>
+        <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="com.santhosh.mywebapp.androidx-startup"
             android:exported="false" >

@@ -3,7 +3,10 @@ import unittest
 from pathlib import Path
 from xml.etree import ElementTree
 
-from converter import AppOptions, discover_web_project, gen_manifest, write_android_project
+from converter import (
+    AppOptions, discover_web_project, gen_manifest, inspect_device_access,
+    parse_permissions, write_android_project,
+)
 
 
 class WebsitePackagingTests(unittest.TestCase):
@@ -62,6 +65,40 @@ class WebsitePackagingTests(unittest.TestCase):
         android = "{http://schemas.android.com/apk/res/android}"
         self.assertIsNone(manifest.find("uses-permission"))
         self.assertEqual(manifest.find("application/activity").get(android + "screenOrientation"), "portrait")
+
+
+    def test_permission_audit_includes_secondary_pages_and_scripts(self):
+        self.write("index.html", "<pre>navigator.geolocation.getCurrentPosition()</pre>")
+        self.write("library/import.html", '<input type="file" accept=".jpg" multiple capture>')
+        self.write("library/folder.html", '<input type="file" webkitdirectory>')
+        self.write("scripts/camera.mjs", "navigator.mediaDevices.getUserMedia({video: true, audio: false})")
+        self.write("scripts/map.js", "navigator.geolocation.getCurrentPosition(showLocation)")
+        report = inspect_device_access(discover_web_project(self.site, None))
+        self.assertEqual(report["camera"], [Path("scripts/camera.mjs")])
+        self.assertNotIn("microphone", report)
+        self.assertEqual(report["location"], [Path("scripts/map.js")])
+        self.assertEqual(report["image import"], [Path("library/import.html")])
+        self.assertEqual(report["folder picker"], [Path("library/folder.html")])
+        self.assertIn("media capture input", report)
+        self.assertIn("multiple files", report)
+
+    def test_permission_override_controls_manifest_and_runtime(self):
+        self.write("index.html", "<p>Home</p>")
+        options = AppOptions("Test", "com.example.test", "1.0", 1, permissions=parse_permissions("camera"))
+        project = self.root / "project"
+        write_android_project(project, discover_web_project(self.site, None), options)
+        source = project / "app/src/main"
+        manifest = ElementTree.parse(source / "AndroidManifest.xml")
+        android = "{http://schemas.android.com/apk/res/android}"
+        declared = {node.get(android + "name") for node in manifest.findall("uses-permission")}
+        self.assertEqual(declared, {"android.permission.CAMERA", "android.permission.INTERNET"})
+        provider = manifest.find("application/provider")
+        self.assertEqual(provider.get(android + "exported"), "false")
+        self.assertEqual(provider.get(android + "authorities"), "${applicationId}.webcapture")
+        java = (source / "java/com/example/test/WebPermissions.java").read_text(encoding="utf-8")
+        self.assertIn("CAMERA = true;", java)
+        self.assertIn("MICROPHONE = false;", java)
+        self.assertEqual(parse_permissions("none"), frozenset())
 
 
 if __name__ == "__main__":

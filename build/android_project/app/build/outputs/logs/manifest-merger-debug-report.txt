@@ -1,9 +1,20 @@
 -- Merging decision tree log ---
+provider#com.santhosh.mywebapp.CaptureFileProvider
+INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:25:9-32:20
+	android:grantUriPermissions
+		ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:29:13-47
+	android:authorities
+		INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml
+		ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:27:13-62
+	android:exported
+		ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:28:13-37
+	android:name
+		ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:26:13-48
 manifest
-ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:2:1-27:12
-INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:2:1-27:12
-INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:2:1-27:12
-INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:2:1-27:12
+ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:2:1-35:12
+INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:2:1-35:12
+INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:2:1-35:12
+INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:2:1-35:12
 MERGED from [com.google.android.material:material:1.11.0] C:\Users\santh\.gradle\caches\transforms-3\99dc24b8086e9e02f60cbc0643cdc897\transformed\material-1.11.0\AndroidManifest.xml:17:1-24:12
 MERGED from [androidx.appcompat:appcompat-resources:1.6.1] C:\Users\santh\.gradle\caches\transforms-3\6bb17d2c54c905aa7b0c5b5bfe3537f3\transformed\jetified-appcompat-resources-1.6.1\AndroidManifest.xml:17:1-22:12
 MERGED from [androidx.constraintlayout:constraintlayout:2.0.1] C:\Users\santh\.gradle\caches\transforms-3\8508f4cfef30ee3cf8a1041482846fac\transformed\constraintlayout-2.0.1\AndroidManifest.xml:2:1-11:12
@@ -60,8 +71,8 @@ ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\an
 	android:name
 		ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:3:22-64
 application
-ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:5:5-25:19
-INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:5:5-25:19
+ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:5:5-33:19
+INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:5:5-33:19
 MERGED from [com.google.android.material:material:1.11.0] C:\Users\santh\.gradle\caches\transforms-3\99dc24b8086e9e02f60cbc0643cdc897\transformed\material-1.11.0\AndroidManifest.xml:22:5-20
 MERGED from [com.google.android.material:material:1.11.0] C:\Users\santh\.gradle\caches\transforms-3\99dc24b8086e9e02f60cbc0643cdc897\transformed\material-1.11.0\AndroidManifest.xml:22:5-20
 MERGED from [androidx.constraintlayout:constraintlayout:2.0.1] C:\Users\santh\.gradle\caches\transforms-3\8508f4cfef30ee3cf8a1041482846fac\transformed\constraintlayout-2.0.1\AndroidManifest.xml:9:5-20
@@ -116,6 +127,12 @@ category#android.intent.category.LAUNCHER
 ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:21:17-77
 	android:name
 		ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:21:27-74
+meta-data#android.support.FILE_PROVIDER_PATHS
+ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:30:13-31:61
+	android:resource
+		ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:31:17-58
+	android:name
+		ADDED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:30:24-74
 uses-sdk
 INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml reason: use-sdk injection requested
 INJECTED from D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml
