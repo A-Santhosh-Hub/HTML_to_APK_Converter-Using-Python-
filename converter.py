@@ -385,6 +385,15 @@ BRIDGE_JS = r"""
     event.preventDefault();
     fetchDownload(node.href, node.getAttribute('download') || 'download');
   }, true);
+
+  var origAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (!this.isConnected && this.hasAttribute('download') && /^(blob:|data:)/i.test(this.href || '')) {
+      fetchDownload(this.href, this.getAttribute('download') || 'download');
+      return;
+    }
+    return origAnchorClick.apply(this, arguments);
+  };
 })();
 """
 
@@ -651,6 +660,7 @@ def gen_gradle_wrapper_props() -> str:
         'distributionPath=wrapper/dists\n'
         'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.2-bin.zip\n'
         'distributionSha256Sum=38f66cd6eef217b4c35855bb11ea4e9fbc53594ccccb5fb82dfd317ef8c2c5a3\n'
+        'networkTimeout=120000\n'
         'zipStoreBase=GRADLE_USER_HOME\n'
         'zipStorePath=wrapper/dists\n'
     )

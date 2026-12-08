@@ -72,4 +72,13 @@
     event.preventDefault();
     fetchDownload(node.href, node.getAttribute('download') || 'download');
   }, true);
+
+  var origAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (!this.isConnected && this.hasAttribute('download') && /^(blob:|data:)/i.test(this.href || '')) {
+      fetchDownload(this.href, this.getAttribute('download') || 'download');
+      return;
+    }
+    return origAnchorClick.apply(this, arguments);
+  };
 })();

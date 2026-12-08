@@ -1,6 +1,6 @@
 1<?xml version="1.0" encoding="utf-8"?>
 2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-3    package="com.santhosh.mywebapp"
+3    package="com.santhosh.sanstudiovscode"
 4    android:versionCode="10"
 5    android:versionName="1.0" >
 6
@@ -11,141 +11,144 @@
 11    <uses-permission android:name="android.permission.INTERNET" />
 11-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:3:5-67
 11-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:3:22-64
-12
-13    <permission
-13-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:22:5-24:47
-14        android:name="com.santhosh.mywebapp.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
-14-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:23:9-81
-15        android:protectionLevel="signature" />
-15-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:24:9-44
-16
-17    <uses-permission android:name="com.santhosh.mywebapp.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
-17-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:26:5-97
-17-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:26:22-94
-18
-19    <application
-19-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:5:5-33:19
-20        android:allowBackup="true"
-20-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:6:9-35
-21        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
-21-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:28:18-86
-22        android:debuggable="true"
-23        android:extractNativeLibs="false"
-24        android:icon="@drawable/ic_launcher"
-24-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:7:9-45
-25        android:label="@string/app_name"
-25-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:8:9-41
-26        android:networkSecurityConfig="@xml/network_security_config"
-26-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:12:9-69
-27        android:supportsRtl="true"
-27-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:9:9-35
-28        android:theme="@style/AppTheme"
-28-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:10:9-40
-29        android:usesCleartextTraffic="false" >
-29-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:11:9-45
-30        <activity
-30-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:14:9-23:20
-31            android:name="com.santhosh.mywebapp.MainActivity"
-31-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:15:13-41
-32            android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
-32-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:18:13-83
-33            android:exported="true"
-33-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:16:13-36
-34            android:windowSoftInputMode="adjustResize" >
-34-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:17:13-55
-35            <intent-filter>
-35-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:19:13-22:29
-36                <action android:name="android.intent.action.MAIN" />
-36-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:20:17-69
-36-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:20:25-66
-37
-38                <category android:name="android.intent.category.LAUNCHER" />
-38-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:21:17-77
-38-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:21:27-74
-39            </intent-filter>
-40        </activity>
-41
-42        <provider
-43            android:name="com.santhosh.mywebapp.CaptureFileProvider"
-43-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:26:13-48
-44            android:authorities="com.santhosh.mywebapp.webcapture"
-44-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:27:13-62
-45            android:exported="false"
-45-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:28:13-37
-46            android:grantUriPermissions="true" >
-46-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:29:13-47
-47            <meta-data
-47-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:30:13-31:61
-48                android:name="android.support.FILE_PROVIDER_PATHS"
-48-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:30:24-74
-49                android:resource="@xml/web_capture_paths" />
-49-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:31:17-58
-50        </provider>
-51        <provider
-51-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:24:9-32:20
-52            android:name="androidx.startup.InitializationProvider"
-52-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:25:13-67
-53            android:authorities="com.santhosh.mywebapp.androidx-startup"
-53-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:26:13-68
-54            android:exported="false" >
-54-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:27:13-37
-55            <meta-data
-55-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:29:13-31:52
-56                android:name="androidx.emoji2.text.EmojiCompatInitializer"
-56-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:30:17-75
-57                android:value="androidx.startup" />
-57-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:31:17-49
-58            <meta-data
-58-->[androidx.lifecycle:lifecycle-process:2.6.1] C:\Users\santh\.gradle\caches\transforms-3\adfd241d31aa0dc8d9176e9f5dfaa47e\transformed\jetified-lifecycle-process-2.6.1\AndroidManifest.xml:29:13-31:52
-59                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
-59-->[androidx.lifecycle:lifecycle-process:2.6.1] C:\Users\santh\.gradle\caches\transforms-3\adfd241d31aa0dc8d9176e9f5dfaa47e\transformed\jetified-lifecycle-process-2.6.1\AndroidManifest.xml:30:17-78
-60                android:value="androidx.startup" />
-60-->[androidx.lifecycle:lifecycle-process:2.6.1] C:\Users\santh\.gradle\caches\transforms-3\adfd241d31aa0dc8d9176e9f5dfaa47e\transformed\jetified-lifecycle-process-2.6.1\AndroidManifest.xml:31:17-49
-61            <meta-data
-61-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:29:13-31:52
-62                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
-62-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:30:17-85
-63                android:value="androidx.startup" />
-63-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:31:17-49
-64        </provider>
-65
-66        <receiver
-66-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:34:9-52:20
-67            android:name="androidx.profileinstaller.ProfileInstallReceiver"
-67-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:35:13-76
-68            android:directBootAware="false"
-68-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:36:13-44
-69            android:enabled="true"
-69-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:37:13-35
-70            android:exported="true"
-70-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:38:13-36
-71            android:permission="android.permission.DUMP" >
-71-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:39:13-57
-72            <intent-filter>
-72-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:40:13-42:29
-73                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
-73-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:41:17-91
-73-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:41:25-88
-74            </intent-filter>
-75            <intent-filter>
-75-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:43:13-45:29
-76                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
-76-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:44:17-85
-76-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:44:25-82
-77            </intent-filter>
-78            <intent-filter>
-78-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:46:13-48:29
-79                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
-79-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:47:17-88
-79-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:47:25-85
-80            </intent-filter>
-81            <intent-filter>
-81-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:49:13-51:29
-82                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
-82-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:50:17-95
-82-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:50:25-92
-83            </intent-filter>
-84        </receiver>
-85    </application>
-86
-87</manifest>
+12    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+12-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:4:5-79
+12-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:4:22-76
+13
+14    <permission
+14-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:22:5-24:47
+15        android:name="com.santhosh.sanstudiovscode.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+15-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:23:9-81
+16        android:protectionLevel="signature" />
+16-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:24:9-44
+17
+18    <uses-permission android:name="com.santhosh.sanstudiovscode.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+18-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:26:5-97
+18-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:26:22-94
+19
+20    <application
+20-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:6:5-34:19
+21        android:allowBackup="true"
+21-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:7:9-35
+22        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+22-->[androidx.core:core:1.12.0] C:\Users\santh\.gradle\caches\transforms-3\de8c3b838232e943fc8a6a53f2c25d4a\transformed\core-1.12.0\AndroidManifest.xml:28:18-86
+23        android:debuggable="true"
+24        android:extractNativeLibs="false"
+25        android:icon="@drawable/ic_launcher"
+25-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:8:9-45
+26        android:label="@string/app_name"
+26-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:9:9-41
+27        android:networkSecurityConfig="@xml/network_security_config"
+27-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:13:9-69
+28        android:supportsRtl="true"
+28-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:10:9-35
+29        android:theme="@style/AppTheme"
+29-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:11:9-40
+30        android:usesCleartextTraffic="false" >
+30-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:12:9-45
+31        <activity
+31-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:15:9-24:20
+32            android:name="com.santhosh.sanstudiovscode.MainActivity"
+32-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:16:13-41
+33            android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
+33-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:19:13-83
+34            android:exported="true"
+34-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:17:13-36
+35            android:windowSoftInputMode="adjustResize" >
+35-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:18:13-55
+36            <intent-filter>
+36-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:20:13-23:29
+37                <action android:name="android.intent.action.MAIN" />
+37-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:21:17-69
+37-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:21:25-66
+38
+39                <category android:name="android.intent.category.LAUNCHER" />
+39-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:22:17-77
+39-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:22:27-74
+40            </intent-filter>
+41        </activity>
+42
+43        <provider
+44            android:name="com.santhosh.sanstudiovscode.CaptureFileProvider"
+44-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:27:13-48
+45            android:authorities="com.santhosh.sanstudiovscode.webcapture"
+45-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:28:13-62
+46            android:exported="false"
+46-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:29:13-37
+47            android:grantUriPermissions="true" >
+47-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:30:13-47
+48            <meta-data
+48-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:31:13-32:61
+49                android:name="android.support.FILE_PROVIDER_PATHS"
+49-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:31:24-74
+50                android:resource="@xml/web_capture_paths" />
+50-->D:\CODEX\APK TO EXE\HTML_to_APK_Converter-Using-Python--main\build\android_project\app\src\main\AndroidManifest.xml:32:17-58
+51        </provider>
+52        <provider
+52-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:24:9-32:20
+53            android:name="androidx.startup.InitializationProvider"
+53-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:25:13-67
+54            android:authorities="com.santhosh.sanstudiovscode.androidx-startup"
+54-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:26:13-68
+55            android:exported="false" >
+55-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:27:13-37
+56            <meta-data
+56-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:29:13-31:52
+57                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+57-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:30:17-75
+58                android:value="androidx.startup" />
+58-->[androidx.emoji2:emoji2:1.2.0] C:\Users\santh\.gradle\caches\transforms-3\6db5aa862a49de8667f2a7b9b0bf2022\transformed\jetified-emoji2-1.2.0\AndroidManifest.xml:31:17-49
+59            <meta-data
+59-->[androidx.lifecycle:lifecycle-process:2.6.1] C:\Users\santh\.gradle\caches\transforms-3\adfd241d31aa0dc8d9176e9f5dfaa47e\transformed\jetified-lifecycle-process-2.6.1\AndroidManifest.xml:29:13-31:52
+60                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+60-->[androidx.lifecycle:lifecycle-process:2.6.1] C:\Users\santh\.gradle\caches\transforms-3\adfd241d31aa0dc8d9176e9f5dfaa47e\transformed\jetified-lifecycle-process-2.6.1\AndroidManifest.xml:30:17-78
+61                android:value="androidx.startup" />
+61-->[androidx.lifecycle:lifecycle-process:2.6.1] C:\Users\santh\.gradle\caches\transforms-3\adfd241d31aa0dc8d9176e9f5dfaa47e\transformed\jetified-lifecycle-process-2.6.1\AndroidManifest.xml:31:17-49
+62            <meta-data
+62-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:29:13-31:52
+63                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+63-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:30:17-85
+64                android:value="androidx.startup" />
+64-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:31:17-49
+65        </provider>
+66
+67        <receiver
+67-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:34:9-52:20
+68            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+68-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:35:13-76
+69            android:directBootAware="false"
+69-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:36:13-44
+70            android:enabled="true"
+70-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:37:13-35
+71            android:exported="true"
+71-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:38:13-36
+72            android:permission="android.permission.DUMP" >
+72-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:39:13-57
+73            <intent-filter>
+73-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:40:13-42:29
+74                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+74-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:41:17-91
+74-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:41:25-88
+75            </intent-filter>
+76            <intent-filter>
+76-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:43:13-45:29
+77                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+77-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:44:17-85
+77-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:44:25-82
+78            </intent-filter>
+79            <intent-filter>
+79-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:46:13-48:29
+80                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+80-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:47:17-88
+80-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:47:25-85
+81            </intent-filter>
+82            <intent-filter>
+82-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:49:13-51:29
+83                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+83-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:50:17-95
+83-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\santh\.gradle\caches\transforms-3\0db8f035745ab68a2782efc838399652\transformed\jetified-profileinstaller-1.3.0\AndroidManifest.xml:50:25-92
+84            </intent-filter>
+85        </receiver>
+86    </application>
+87
+88</manifest>

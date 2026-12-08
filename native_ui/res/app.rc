@@ -4,6 +4,15 @@
 IDI_APPICON ICON "app.ico"
 1 RT_MANIFEST "app.manifest"
 
+IDR_DEFAULT_ICON_PNG RCDATA "../../desktop_assets/default-app-icon.png"
+IDR_TPL_CAPTURE_JAVA RCDATA "../../android_template/CaptureFileProvider.java"
+IDR_TPL_MAIN_JAVA    RCDATA "../../android_template/MainActivity.java"
+IDR_TPL_CHOOSER_JAVA RCDATA "../../android_template/WebFileChooser.java"
+IDR_TPL_PERMS_JAVA   RCDATA "../../android_template/WebPermissions.java"
+IDR_TPL_WRAPPER_JAR  RCDATA "../../android_template/gradle/gradle-wrapper.jar"
+IDR_TPL_GRADLEW      RCDATA "../../android_template/gradle/gradlew"
+IDR_TPL_GRADLEW_BAT  RCDATA "../../android_template/gradle/gradlew.bat"
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 5,1,0,0
  PRODUCTVERSION 5,1,0,0

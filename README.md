@@ -2,29 +2,33 @@
 
 Developed By [SanStudio](https://a-santhosh-hub.github.io/in/)
 
-Turn a static website or a single HTML file into an installable Android debug APK or an Android Studio project. The builder packages your HTML, CSS, JavaScript, images, fonts, and media assets inside a configured Android WebView app—powered by a fast **Windows native C++20 UI** (`HtmlToApkBuilder.exe`) and a Python build engine (`converter.py`).
+Turn a static website or a single HTML file into an installable Android debug APK or an Android Studio project—and launch it straight onto your Android phone. On Windows, **`HtmlToApkBuilder.exe` is a 100% standalone native C++20 application**: students can download a single `.exe` file with **zero Python installation required**, embedded Android templates, built-in SDK/JDK/ADB downloader, and a guided USB Phone Runner. (Python `converter.py` / `desktop.py` remain included for CLI, macOS, and Linux use.)
 
 ## Highlights
 
-- **Instant Windows Native Desktop UI (`HtmlToApkBuilder.exe`)**: Built with Win32, Direct2D, DirectWrite, and WIC (`native_ui/`) so the window opens immediately with zero Python/Tkinter startup delay, dark & light themes, Per-Monitor V2 DPI scaling, and drag-and-drop website loading.
+- **Standalone Zero-Python Windows `.exe` (`HtmlToApkBuilder.exe`)**: Built in pure C++20 with Win32, Direct2D, DirectWrite, WinHTTP, CNG SHA-256, and WIC (`native_ui/`). Embeds `android_template/` and the default SanStudio icon directly inside the `.exe` (`RCDATA`), downloads tools natively, generates Android projects, and invokes Gradle without requiring Python on Windows.
 - **Built for Students & Low-Spec Laptops**: Detects system RAM and CPU cores automatically and defaults to low-memory Gradle builds (`-Xmx1024m`, `-XX:MaxMetaspaceSize=384m`, `org.gradle.workers.max=1`, `org.gradle.parallel=false`, `org.gradle.vfs.watch=false`) so 2–4 core and 4 GB / 8 GB RAM laptops compile reliably.
-- **One-Click Android Tools Setup & Multi-Drive Auto-Scan**: Automatically scans local drives (`C:\`, `D:\`, etc.), `Downloads`, `Program Files`, and `.toolchain/` for JDK 17–19 and Android SDK 34, syncs User Environment Variables (`JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`) without admin privileges, or downloads missing tools in one guided click.
+- **One-Click Android Tools + ADB Setup & Multi-Drive Auto-Scan**: Automatically scans local drives (`C:\`, `D:\`, etc.), `Downloads`, `Program Files`, and `.toolchain/` for JDK 17–19 and Android SDK 34, syncs User Environment Variables (`JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`) without admin privileges, or downloads Temurin JDK 17 + Android SDK 34 + **`platform-tools` (`adb.exe`)** in one guided click.
 - **Custom App Icon Import, Live Preview & Default Branding**: Uses the SanStudio icon (`desktop_assets/default-app-icon.png`) by default for both exported APKs/projects and `HtmlToApkBuilder.exe`. Import any image format (`.png`, `.jpg`, `.jpeg`, `.ico`, `.webp`, `.bmp`, `.gif`, `.tiff`)—it is automatically converted to a square `512x512` PNG and multi-size `.ico` with a live launcher preview.
-- **Post-Build APK Verification & ADB Phone Test**: Automatically verifies the built `.apk` archive (`AndroidManifest.xml`, `classes.dex`, `resources.arsc`) and provides a **Test on phone** button when `adb.exe` is present.
+- **Guided USB Debugging, Auto-Detect & Phone Auto-Launch**: After building an APK (or anytime via **Run on phone**), the **Connect & Run on Android Phone** assistant walks students step-by-step through enabling **Developer options** and **USB debugging**, offers 1-click **ADB download (~12 MB)** if `adb.exe` is missing, polls USB every second, installs the `.apk`, automatically launches your app on the phone, and captures initial `logcat` output.
+- **Import & Run Existing Android / GitHub Projects**: Open any existing Android Studio or GitHub Gradle project folder under the **Android project** tab to inspect detected module/package ID, auto-configure `local.properties` and missing Gradle wrapper files, view live Java/Kotlin/XML/Gradle build errors in the console, compile an APK, and launch straight on mobile.
+- **Post-Build APK Integrity Check**: Automatically verifies every built `.apk` archive (`AndroidManifest.xml`, `classes.dex`, `resources.arsc`) before launch.
 
 ---
 
 ## Open the desktop app
 
-1. **Windows**: Double-click `HtmlToApkBuilder.exe`, `Open Converter.vbs`, or `run_converter.bat` in File Explorer.
+1. **Windows (Standalone)**: Download just `HtmlToApkBuilder.exe` and double-click it (or launch `Open Converter.vbs` / `run_converter.bat` in the repo). No Python installation is required for the `.exe`.
    - **macOS / Linux**: Run `python3 desktop.py` (or `bash run_converter.sh` for the terminal wizard).
 2. Choose a built website folder (**Choose folder**) or a single HTML file (**Choose HTML**), or drag and drop one onto the window.
 3. Review the **App icon** preview in the popup or on the **Project** card—click **Choose icon** to import any image format (auto-converted to PNG + `.ico`), or keep **Default** for the SanStudio icon.
 4. Review the app name, package ID, version, build type (**Android APK** or **Android Studio project**), and output location.
-5. Click **Build APK** (or press `Ctrl+Enter`) and follow progress in **Build output**. When finished, use **Open output**, **Test on phone** (via ADB), or **Open log file**.
+5. Click **Build APK** (or press `Ctrl+Enter`) and follow progress in **Build output**. When an APK finishes building, **Connect & Run on Android Phone** opens automatically so you can connect your phone via USB, follow the Developer Options / USB Debugging guide if needed, install, and auto-launch the app. You can also click **Run on phone**, **Open output**, or **Open log file** afterward.
 
-Use the left sidebar to switch between **Project**, **Build tools**, **Build history**, and **Settings**:
-- **Build tools**: View auto-detected JDK/SDK paths, run **Scan PC** across local drives, sync user environment variables, or download Temurin JDK 17 and Android SDK 34 into `.toolchain/`.
+Use the left sidebar to switch between **HTML to APK**, **Android project**, **Build tools**, **Build history**, and **Settings**:
+- **HTML to APK**: Package a static website folder or HTML file into an APK or Android Studio project.
+- **Android project**: Import any existing Android Studio or GitHub Gradle project folder, inspect compiler/Gradle errors live, compile a debug APK, and install/launch on your Android phone.
+- **Build tools**: View auto-detected JDK/SDK paths, run **Scan PC** across local drives, sync user environment variables, or download Temurin JDK 17, Android SDK 34, and `platform-tools` (`adb.exe`) into `.toolchain/`.
 - **Build history**: Inspect recent `logs/desktop_*.log` build and setup runs inside the app.
 - **Settings**: Switch between **Light** and **Dark** themes and view detected RAM / CPU cores and low-memory build defaults.
 
@@ -35,11 +39,11 @@ Use the left sidebar to switch between **Project**, **Build tools**, **Build his
 Android Studio is optional. When Java 17 or Android SDK 34 is missing on startup or when clicking **Build APK**, the **One-Click Android Tools Setup** dialog opens:
 
 - **Scan PC (`C:\`, `D:\`)**: Searches all fixed local drives and user folders if you already extracted or installed a JDK or Android SDK elsewhere.
-- **Auto-Setup Tools / Auto-Setup & Build**: After reviewing and accepting the Android SDK license, downloads portable Eclipse Temurin JDK 17 (verified via SHA-256) and Android SDK Platform 34 + Build Tools `34.0.0`, syncs `JAVA_HOME`, `ANDROID_HOME`, and `ANDROID_SDK_ROOT` in your Windows User Environment, and resumes building automatically.
+- **Auto-Setup Tools / Auto-Setup & Build**: After reviewing and accepting the Android SDK license, downloads portable Eclipse Temurin JDK 17 (verified via SHA-256), Android SDK Platform 34, Build Tools `34.0.0`, Android `platform-tools` (`adb.exe`), and pre-caches `gradle-8.2-bin.zip` natively via WinHTTP (`networkTimeout=120000` fallback) to eliminate Gradle wrapper timeouts on slow student networks, syncs `JAVA_HOME`, `ANDROID_HOME`, and `ANDROID_SDK_ROOT` in your Windows User Environment, and resumes building automatically.
 
 Requirements:
-- Python 3.10 or later (used by `converter.py` and `toolchain.py` during APK builds and tool downloads).
-- Internet access and disk space for the initial JDK/SDK download and Gradle caches.
+- **Windows `HtmlToApkBuilder.exe`**: Windows 10/11 (x64) and internet access for the initial JDK/SDK/Gradle download (**no Python required**).
+- **CLI / macOS / Linux (`converter.py`, `toolchain.py`, `desktop.py`)**: Python 3.10 or later.
 
 ---
 
@@ -65,9 +69,10 @@ cmake --build native_ui/build --config Release
 | `native_ui/src/main.cpp` | Win32 entry point, DPI-aware message loop, `Ctrl+Enter` shortcut |
 | `native_ui/src/app_window.h`, `app_window.cpp` | Direct2D shell, Project/Tools/History/Settings views, RichEdit log console |
 | `native_ui/src/theme.h`, `theme.cpp` | Dark/Light palettes, DirectWrite fonts, vector icons, `D2DBackbuffer` |
-| `native_ui/src/backend.h`, `backend.cpp` | Multi-drive JDK/SDK scan, env var sync, WIC image-to-PNG/ICO converter, APK verification, ADB & process streaming |
-| `native_ui/src/dialogs.h`, `dialogs.cpp` | Modal dialogs for Quick Setup, App Icon preview/import, Advanced options, and SDK license |
-| `native_ui/res/` | Per-Monitor V2 manifest, resource script, and `app.ico` |
+| `native_ui/src/backend.h`, `backend.cpp` | Multi-drive JDK/SDK/ADB scan, env var sync, WIC image-to-PNG/ICO converter, APK verification, background thread orchestration |
+| `native_ui/src/native_engine.h`, `native_engine.cpp` | Zero-Python C++20 engine: embedded `RCDATA` template/icon extraction, WinHTTP + SHA-256 downloader, `sdkmanager` driver, Gradle APK builder, ADB USB detection & phone auto-launch |
+| `native_ui/src/dialogs.h`, `dialogs.cpp` | Modal dialogs for Quick Setup, Connect & Run on Android Phone (USB debugging guide & auto-launch), App Icon preview/import, Advanced options, and SDK license |
+| `native_ui/res/` | Per-Monitor V2 manifest, `RCDATA`-embedded `android_template/` + default icon, resource script, and `app.ico` |
 | `native_ui/build_native.bat`, `CMakeLists.txt` | Native MSVC / CMake build scripts |
 
 ---
@@ -127,8 +132,8 @@ python converter.py --input examples/device-access --package com.example.devicea
 
 ## Downloads, previews, and app data
 
-- Supports blob and data downloads (HTTPS downloads ask for confirmation; downloads are limited to 16 MiB).
-- `localStorage` survives app restarts for builds using the same package and WebView origin.
+- Supports blob, detached-anchor (`canvas`/QR exports), and data downloads to Android `Downloads/` (HTTPS downloads ask for confirmation; downloads are limited to 16 MiB).
+- Enables `localStorage` and `IndexedDB` persistence (`setDatabaseEnabled(true)`), clipboard permissions policy, and Android fullscreen video/editor views (`onShowCustomView` / `onHideCustomView`).
 
 ## Running tests
 

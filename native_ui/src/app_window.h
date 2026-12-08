@@ -12,6 +12,7 @@ namespace san {
 
 enum class NavPage {
     Project,
+    AndroidProject,
     BuildTools,
     BuildHistory,
     Settings
@@ -68,6 +69,8 @@ private:
     void AppendConsoleLine(const std::wstring& line);
 
     void StartBuild();
+    void RefreshAndroidProjectInfo();
+    void StartAndroidProjectBuild();
     void OnBuildDone(const BuildDonePayload& payload);
     void ApplyToolSettings(bool install);
     void OnSetupLicense(SetupLicenseSession* session);
@@ -131,7 +134,13 @@ private:
     std::wstring previewPath_;
     std::wstring lastOutput_;
     std::wstring lastBuiltApk_;
+    std::wstring lastBuiltPackage_;
     std::wstring adbPath_;
+    std::wstring androidModule_;
+    std::wstring androidPkg_;
+    std::wstring androidInfoLine_ = L"Choose any Android Studio or GitHub Gradle project folder.";
+    bool androidValid_ = false;
+    bool autoBuildAndroidAfterSetup_ = false;
     std::wstring historyInfo_ = L"Your build and setup logs will appear here.";
 
     std::deque<std::wstring> liveLog_;
@@ -151,12 +160,15 @@ private:
     HWND editSdk_ = nullptr;
     HWND editManaged_ = nullptr;
 
+    HWND editAndDir_ = nullptr;
+    HWND editAndOut_ = nullptr;
+
     HWND richLog_ = nullptr;
 
     // Layout rects (in DIPs)
     D2D1_RECT_F rRail_{};
     D2D1_RECT_F rBrandLink_{};
-    D2D1_RECT_F rNav_[4]{};
+    D2D1_RECT_F rNav_[5]{};
     D2D1_RECT_F rWave_{};
     D2D1_RECT_F rSegLight_{};
     D2D1_RECT_F rSegDark_{};
@@ -184,6 +196,16 @@ private:
     D2D1_RECT_F rOutputBox_{};
     D2D1_RECT_F rOutputBrowse_{};
     D2D1_RECT_F rBuildBtn_{};
+
+    // Android project page rects
+    D2D1_RECT_F rAndDirBox_{};
+    D2D1_RECT_F rAndDirBrowse_{};
+    D2D1_RECT_F rAndChooseBtn_{};
+    D2D1_RECT_F rAndOpenFolderBtn_{};
+    D2D1_RECT_F rAndInfoCard_{};
+    D2D1_RECT_F rAndOutBox_{};
+    D2D1_RECT_F rAndOutBrowse_{};
+    D2D1_RECT_F rAndBuildBtn_{};
 
     // Tools page rects
     float yToolsSub_ = 0.0f;

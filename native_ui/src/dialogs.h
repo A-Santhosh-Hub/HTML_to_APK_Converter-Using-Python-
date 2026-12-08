@@ -30,9 +30,21 @@ struct AppIconDialogParams {
     bool usingDefault = true;
 };
 
+struct PhoneRunnerParams {
+    std::wstring apkPath;
+    std::wstring packageId;
+    std::wstring appName;
+    std::wstring sdkPath;
+    std::wstring javaPath;
+    std::wstring adbPath;
+    bool autoLaunchWhenConnected = false;
+    HWND logSinkHwnd = nullptr;
+};
+
 bool ShowAdvancedDialog(HWND parent, ThemeResources& theme, AdvancedOptions& options);
 bool ShowLicenseDialog(HWND parent, ThemeResources& theme, const std::wstring& terms);
 QuickSetupAction ShowQuickSetupDialog(HWND parent, ThemeResources& theme, QuickSetupParams& params);
 bool ShowAppIconDialog(HWND parent, ThemeResources& theme, AppIconDialogParams& params);
+bool ShowPhoneRunnerDialog(HWND parent, ThemeResources& theme, PhoneRunnerParams& params);
 
 } // namespace san

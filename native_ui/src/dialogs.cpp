@@ -1,6 +1,11 @@
 #include "dialogs.h"
+#include "native_engine.h"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace san {
@@ -36,6 +41,22 @@ void RunModalLoop(HWND parent, HWND dlg) {
     }
     EnableWindow(parent, TRUE);
     SetForegroundWindow(parent);
+}
+
+HWND CreateCenteredModal(HWND parent, const wchar_t* className, const wchar_t* title,
+                         float clientDipsW, float clientDipsH, DWORD style, void* param) {
+    UINT dpi = GetDpiForWindow(parent);
+    DWORD exStyle = WS_EX_DLGMODALFRAME;
+    RECT desired{0, 0, DipsToPx(clientDipsW, dpi), DipsToPx(clientDipsH, dpi)};
+    AdjustWindowRectExForDpi(&desired, style, FALSE, exStyle, dpi);
+    int w = desired.right - desired.left;
+    int h = desired.bottom - desired.top;
+    RECT pr{};
+    GetWindowRect(parent, &pr);
+    int x = pr.left + ((pr.right - pr.left) - w) / 2;
+    int y = pr.top + ((pr.bottom - pr.top) - h) / 2;
+    return CreateWindowExW(exStyle, className, title, style, x, y, w, h,
+                           parent, nullptr, GetModuleHandleW(nullptr), param);
 }
 
 struct HitItem {
@@ -597,17 +618,9 @@ bool ShowAdvancedDialog(HWND parent, ThemeResources& theme, AdvancedOptions& opt
     state.out = &options;
     state.staged = options;
 
-    UINT dpi = GetDpiForWindow(parent);
-    RECT pr{};
-    GetWindowRect(parent, &pr);
-    int w = DipsToPx(540.0f, dpi);
-    int h = DipsToPx(495.0f, dpi);
-    int x = pr.left + ((pr.right - pr.left) - w) / 2;
-    int y = pr.top + ((pr.bottom - pr.top) - h) / 2;
-
-    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"SanAdvDialog", L"Advanced options",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-        x, y, w, h, parent, nullptr, GetModuleHandleW(nullptr), &state);
+    HWND dlg = CreateCenteredModal(
+        parent, L"SanAdvDialog", L"Advanced options", 540.0f, 456.0f,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, &state);
     if (!dlg) return false;
     RunModalLoop(parent, dlg);
     return state.accepted;
@@ -619,17 +632,9 @@ bool ShowLicenseDialog(HWND parent, ThemeResources& theme, const std::wstring& t
     state.theme = &theme;
     state.terms = terms;
 
-    UINT dpi = GetDpiForWindow(parent);
-    RECT pr{};
-    GetWindowRect(parent, &pr);
-    int w = DipsToPx(690.0f, dpi);
-    int h = DipsToPx(520.0f, dpi);
-    int x = pr.left + ((pr.right - pr.left) - w) / 2;
-    int y = pr.top + ((pr.bottom - pr.top) - h) / 2;
-
-    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"SanLicDialog", L"Review Android SDK package license",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN,
-        x, y, w, h, parent, nullptr, GetModuleHandleW(nullptr), &state);
+    HWND dlg = CreateCenteredModal(
+        parent, L"SanLicDialog", L"Review Android SDK package license", 690.0f, 490.0f,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN, &state);
     if (!dlg) return false;
     RunModalLoop(parent, dlg);
     return state.accepted;
@@ -680,9 +685,9 @@ void LayoutQuickDialog(QuickDialogState* s, int clientW, int clientH) {
     s->rReadLic = D2D1::RectF(pad, 254.0f, pad + 196.0f, 288.0f);
     s->rAcceptLic = D2D1::RectF(pad, 298.0f, right, 326.0f);
 
-    s->rScanBtn = D2D1::RectF(pad, h - 58.0f, pad + 148.0f, h - 20.0f);
-    s->rManualBtn = D2D1::RectF(pad + 156.0f, h - 58.0f, pad + 292.0f, h - 20.0f);
-    s->rInstallBtn = D2D1::RectF(right - 210.0f, h - 58.0f, right, h - 20.0f);
+    s->rScanBtn = D2D1::RectF(pad, h - 56.0f, pad + 150.0f, h - 18.0f);
+    s->rManualBtn = D2D1::RectF(pad + 160.0f, h - 56.0f, pad + 306.0f, h - 18.0f);
+    s->rInstallBtn = D2D1::RectF(right - 220.0f, h - 56.0f, right, h - 18.0f);
 
     if (s->editDest) {
         MoveWindow(s->editDest,
@@ -935,17 +940,9 @@ QuickSetupAction ShowQuickSetupDialog(HWND parent, ThemeResources& theme, QuickS
     state.theme = &theme;
     state.params = &params;
 
-    UINT dpi = GetDpiForWindow(parent);
-    RECT pr{};
-    GetWindowRect(parent, &pr);
-    int w = DipsToPx(580.0f, dpi);
-    int h = DipsToPx(415.0f, dpi);
-    int x = pr.left + ((pr.right - pr.left) - w) / 2;
-    int y = pr.top + ((pr.bottom - pr.top) - h) / 2;
-
-    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"SanQuickSetupDialog", L"Android Build Tools Setup",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-        x, y, w, h, parent, nullptr, GetModuleHandleW(nullptr), &state);
+    HWND dlg = CreateCenteredModal(
+        parent, L"SanQuickSetupDialog", L"Android Build Tools Setup", 600.0f, 410.0f,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, &state);
     if (!dlg) return QuickSetupAction::Cancel;
     RunModalLoop(parent, dlg);
     return state.action;
@@ -1204,20 +1201,609 @@ bool ShowAppIconDialog(HWND parent, ThemeResources& theme, AppIconDialogParams& 
     state.theme = &theme;
     state.params = &params;
 
-    UINT dpi = GetDpiForWindow(parent);
-    RECT pr{};
-    GetWindowRect(parent, &pr);
-    int w = DipsToPx(560.0f, dpi);
-    int h = DipsToPx(340.0f, dpi);
-    int x = pr.left + ((pr.right - pr.left) - w) / 2;
-    int y = pr.top + ((pr.bottom - pr.top) - h) / 2;
-
-    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"SanAppIconDialog", L"App Icon & Preview",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-        x, y, w, h, parent, nullptr, GetModuleHandleW(nullptr), &state);
+    HWND dlg = CreateCenteredModal(
+        parent, L"SanAppIconDialog", L"App Icon & Preview", 560.0f, 310.0f,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, &state);
     if (!dlg) return false;
     RunModalLoop(parent, dlg);
     return state.confirmed;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Connect & Run on Android Phone Modal (ADB USB Poll + Guided Debug + Auto-Launch)
+// ─────────────────────────────────────────────────────────────────────────────
+constexpr UINT_PTR kPhonePollTimer = 501;
+constexpr UINT WM_PHONE_POLL_RESULT = WM_APP + 210;
+constexpr UINT WM_PHONE_STATUS_LINE = WM_APP + 211;
+constexpr UINT WM_PHONE_OP_DONE = WM_APP + 212;
+constexpr UINT WM_PHONE_ASK_LICENSE = WM_APP + 213;
+
+struct PhoneShared {
+    std::atomic<bool> alive{true};
+    std::atomic<bool> pollInFlight{false};
+    std::atomic<bool> opBusy{false};
+    std::mutex mutex;
+    std::wstring adbPath;
+    std::vector<AdbDeviceInfo> devices;
+    std::wstring statusLine;
+    bool adbInstallTried = false;
+    bool autoLaunchConsumed = false;
+    bool launchSucceeded = false;
+
+    // License sync if user downloads platform-tools inside this dialog
+    HANDLE licEvent = nullptr;
+    bool licAccepted = false;
+    std::wstring licTerms;
+};
+
+struct PhoneDialogState {
+    ThemeResources* theme = nullptr;
+    PhoneRunnerParams* params = nullptr;
+    std::shared_ptr<PhoneShared> shared;
+
+    HWND hwnd = nullptr;
+    UINT dpi = 96;
+    D2DBackbuffer backbuffer;
+
+    D2D1_RECT_F rLeftBtn{};
+    D2D1_RECT_F rCloseBtn{};
+    D2D1_RECT_F rLaunchBtn{};
+    int hoverId = 0;
+    int pressedId = 0;
+};
+
+constexpr int kPhoneLeftBtn = 1;
+constexpr int kPhoneCloseBtn = 2;
+constexpr int kPhoneLaunchBtn = 3;
+
+void ForwardLogToSink(HWND sink, const std::wstring& line) {
+    if (!sink || !IsWindow(sink)) return;
+    std::wstring msg = line;
+    if (msg.empty() || msg.back() != L'\n') msg.push_back(L'\n');
+    auto* copy = new std::wstring(msg);
+    if (!PostMessageW(sink, WM_APP_LOG_LINE, 0, reinterpret_cast<LPARAM>(copy))) {
+        delete copy;
+    }
+}
+
+void StartPhonePoll(PhoneDialogState* s) {
+    if (!s || !s->shared) return;
+    auto sh = s->shared;
+    bool expected = false;
+    if (!sh->pollInFlight.compare_exchange_strong(expected, true)) return;
+
+    std::wstring sdkPath = s->params->sdkPath;
+    HWND dlg = s->hwnd;
+    std::thread([sh, sdkPath, dlg]() {
+        std::wstring adb = FindAdbExecutable(sdkPath);
+        std::vector<AdbDeviceInfo> devs;
+        if (!adb.empty()) {
+            devs = QueryAdbDevices(adb);
+        }
+        {
+            std::lock_guard<std::mutex> lk(sh->mutex);
+            sh->adbPath = adb;
+            sh->devices = std::move(devs);
+        }
+        sh->pollInFlight = false;
+        if (sh->alive.load() && IsWindow(dlg)) {
+            PostMessageW(dlg, WM_PHONE_POLL_RESULT, 0, 0);
+        }
+    }).detach();
+}
+
+void StartPhoneLaunchOp(PhoneDialogState* s) {
+    if (!s || !s->shared) return;
+    auto sh = s->shared;
+    bool expected = false;
+    if (!sh->opBusy.compare_exchange_strong(expected, true)) return;
+
+    std::wstring adbPath;
+    std::wstring serial;
+    {
+        std::lock_guard<std::mutex> lk(sh->mutex);
+        adbPath = sh->adbPath;
+        for (const auto& d : sh->devices) {
+            if (d.state == L"device") {
+                serial = d.serial;
+                break;
+            }
+        }
+        sh->statusLine = L"Installing APK on USB phone and launching app...";
+    }
+    InvalidateRect(s->hwnd, nullptr, FALSE);
+
+    if (adbPath.empty() || serial.empty()) {
+        sh->opBusy = false;
+        return;
+    }
+
+    std::wstring apkPath = s->params->apkPath;
+    std::wstring pkg = s->params->packageId;
+    HWND dlg = s->hwnd;
+    HWND sink = s->params->logSinkHwnd;
+
+    std::thread([sh, adbPath, serial, apkPath, pkg, dlg, sink]() {
+        auto report = [&](const std::wstring& line) {
+            ForwardLogToSink(sink, line);
+            if (sh->alive.load() && IsWindow(dlg)) {
+                auto* copy = new std::wstring(line);
+                if (!PostMessageW(dlg, WM_PHONE_STATUS_LINE, 0, reinterpret_cast<LPARAM>(copy))) {
+                    delete copy;
+                }
+            }
+        };
+        std::wstring err;
+        bool ok = InstallAndLaunchOnPhone(adbPath, serial, apkPath, pkg, report, err);
+        {
+            std::lock_guard<std::mutex> lk(sh->mutex);
+            sh->launchSucceeded = ok;
+            sh->statusLine = ok
+                ? L"Installed & launched successfully! Check your Android phone screen."
+                : (err.empty() ? L"Could not install or launch APK on phone." : err);
+        }
+        sh->opBusy = false;
+        if (sh->alive.load() && IsWindow(dlg)) {
+            PostMessageW(dlg, WM_PHONE_OP_DONE, ok ? 1 : 0, 0);
+        }
+    }).detach();
+}
+
+void StartPhoneDownloadAdbOp(PhoneDialogState* s) {
+    if (!s || !s->shared) return;
+    auto sh = s->shared;
+    if (s->params->sdkPath.empty()) {
+        std::lock_guard<std::mutex> lk(sh->mutex);
+        sh->statusLine = L"Set or install Android SDK first (Build Tools or Quick Setup), then click Download ADB.";
+        InvalidateRect(s->hwnd, nullptr, FALSE);
+        return;
+    }
+    bool expected = false;
+    if (!sh->opBusy.compare_exchange_strong(expected, true)) return;
+    {
+        std::lock_guard<std::mutex> lk(sh->mutex);
+        sh->adbInstallTried = true;
+        sh->statusLine = L"Downloading Android platform-tools (ADB)...";
+    }
+    InvalidateRect(s->hwnd, nullptr, FALSE);
+
+    std::wstring sdkPath = s->params->sdkPath;
+    std::wstring javaPath = s->params->javaPath;
+    HWND dlg = s->hwnd;
+    HWND sink = s->params->logSinkHwnd;
+
+    std::thread([sh, sdkPath, javaPath, dlg, sink]() {
+        auto report = [&](const std::wstring& line) {
+            ForwardLogToSink(sink, line);
+            if (sh->alive.load() && IsWindow(dlg)) {
+                auto* copy = new std::wstring(line);
+                if (!PostMessageW(dlg, WM_PHONE_STATUS_LINE, 0, reinterpret_cast<LPARAM>(copy))) {
+                    delete copy;
+                }
+            }
+        };
+        auto askLic = [&](const std::wstring& terms) -> bool {
+            if (!sh->alive.load() || !IsWindow(dlg) || !sh->licEvent) return false;
+            {
+                std::lock_guard<std::mutex> lk(sh->mutex);
+                sh->licTerms = terms;
+                sh->licAccepted = false;
+            }
+            ResetEvent(sh->licEvent);
+            PostMessageW(dlg, WM_PHONE_ASK_LICENSE, 0, 0);
+            WaitForSingleObject(sh->licEvent, INFINITE);
+            std::lock_guard<std::mutex> lk(sh->mutex);
+            return sh->licAccepted;
+        };
+
+        std::wstring err;
+        bool ok = InstallAdbPlatformToolsNative(sdkPath, javaPath, report, askLic, err);
+        std::wstring adb = FindAdbExecutable(sdkPath);
+        {
+            std::lock_guard<std::mutex> lk(sh->mutex);
+            sh->adbPath = adb;
+            if (ok && !adb.empty()) {
+                sh->statusLine = L"ADB downloaded! Connect your phone via USB with USB debugging enabled.";
+            } else {
+                sh->statusLine = err.empty() ? L"Could not download platform-tools (ADB)." : err;
+            }
+        }
+        sh->opBusy = false;
+        if (sh->alive.load() && IsWindow(dlg)) {
+            PostMessageW(dlg, WM_PHONE_OP_DONE, 2, 0);
+        }
+    }).detach();
+}
+
+void LayoutPhoneDialog(PhoneDialogState* s, int clientW, int clientH) {
+    float w = PxToDips(clientW, s->dpi);
+    float h = PxToDips(clientH, s->dpi);
+    float pad = 22.0f;
+    float btnY = std::max(428.0f, h - 50.0f);
+    s->rLeftBtn = D2D1::RectF(pad, btnY, pad + 178.0f, btnY + 34.0f);
+    s->rLaunchBtn = D2D1::RectF(w - pad - 216.0f, btnY, w - pad, btnY + 34.0f);
+    s->rCloseBtn = D2D1::RectF(s->rLaunchBtn.left - 96.0f, btnY, s->rLaunchBtn.left - 10.0f, btnY + 34.0f);
+}
+
+int HitTestPhone(const PhoneDialogState* s, float x, float y) {
+    auto inRect = [](const D2D1_RECT_F& r, float px, float py) {
+        return px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+    };
+    if (inRect(s->rLeftBtn, x, y)) return kPhoneLeftBtn;
+    if (inRect(s->rCloseBtn, x, y)) return kPhoneCloseBtn;
+    if (inRect(s->rLaunchBtn, x, y)) return kPhoneLaunchBtn;
+    return 0;
+}
+
+void PaintPhoneDialog(PhoneDialogState* s, HDC targetDc) {
+    RECT rc{};
+    GetClientRect(s->hwnd, &rc);
+    ID2D1DCRenderTarget* rt = s->backbuffer.Begin(
+        s->theme->D2DFactory(), std::max<int>(1, rc.right), std::max<int>(1, rc.bottom), s->dpi);
+    if (!rt) return;
+
+    const Palette& c = s->theme->Colors();
+    float w = PxToDips(rc.right, s->dpi);
+    float pad = 22.0f;
+
+    std::wstring adbPath;
+    std::vector<AdbDeviceInfo> devs;
+    std::wstring statusLine;
+    bool busy = s->shared->opBusy.load();
+    bool launched = false;
+    {
+        std::lock_guard<std::mutex> lk(s->shared->mutex);
+        adbPath = s->shared->adbPath;
+        devs = s->shared->devices;
+        statusLine = s->shared->statusLine;
+        launched = s->shared->launchSucceeded;
+    }
+
+    AdbDeviceInfo readyDev{};
+    AdbDeviceInfo unauthDev{};
+    bool hasReady = false;
+    bool hasUnauth = false;
+    for (const auto& d : devs) {
+        if (d.state == L"device" && !hasReady) {
+            readyDev = d;
+            hasReady = true;
+        } else if (d.state == L"unauthorized" && !hasUnauth) {
+            unauthDev = d;
+            hasUnauth = true;
+        }
+    }
+
+    rt->Clear(c.panel.d2d);
+
+    // Header
+    s->theme->DrawTextLine(rt, L"Connect & Run on Android Phone", s->theme->HeadingFont(),
+                           D2D1::RectF(pad, 16.0f, w - pad, 42.0f), c.ink.d2d);
+    std::wstring sub = (s->params->appName.empty() ? L"Android App" : s->params->appName) +
+                       L"  •  " + s->params->packageId +
+                       L"  •  " + FileNameOnly(s->params->apkPath);
+    s->theme->DrawTextLine(rt, sub, s->theme->BodySmallFont(),
+                           D2D1::RectF(pad, 43.0f, w - pad, 63.0f), c.muted.d2d);
+
+    // Status Card
+    D2D1_RECT_F statusCard = D2D1::RectF(pad, 74.0f, w - pad, 174.0f);
+    s->theme->DrawRoundedBox(rt, statusCard, 10.0f, c.surface.d2d,
+                             hasReady ? c.success.d2d : c.line.d2d, 1.2f);
+
+    std::wstring badgeText = L"Waiting USB";
+    D2D1_COLOR_F badgeBg = c.warningBg.d2d;
+    D2D1_COLOR_F badgeFg = c.warning.d2d;
+    std::wstring headline;
+    std::wstring detail;
+
+    if (adbPath.empty()) {
+        badgeText = L"ADB Missing";
+        headline = L"ADB (Android Debug Bridge) is not installed on this PC yet.";
+        detail = s->params->sdkPath.empty()
+            ? L"Download SDK tools first from Quick Setup / Build Tools, then ADB installs automatically."
+            : L"Click 'Download ADB (~12 MB)' below to install platform-tools without Android Studio.";
+    } else if (hasReady) {
+        badgeText = launched ? L"Launched" : L"Phone Ready";
+        badgeBg = c.successBg.d2d;
+        badgeFg = c.success.d2d;
+        std::wstring label = readyDev.model.empty() ? readyDev.serial : (readyDev.model + L" (" + readyDev.serial + L")");
+        headline = L"Connected: " + label;
+        detail = busy ? L"Installing APK and starting app on your phone..."
+                      : (launched ? L"APK installed & running! Tap 'Launch Again' anytime."
+                                  : L"USB debugging is authorized. Click 'Install & Launch on Phone' below!");
+    } else if (hasUnauth) {
+        badgeText = L"Tap Allow";
+        headline = L"Phone detected (" + unauthDev.serial + L") — waiting for USB authorization.";
+        detail = L"Look at your phone screen and tap 'Allow' on the 'Allow USB debugging?' dialog.";
+    } else {
+        badgeText = L"Searching USB";
+        headline = L"No authorized Android phone detected over USB yet.";
+        detail = L"Plug your phone into this laptop via USB cable and follow the 4 steps below.";
+    }
+
+    s->theme->DrawBadge(rt, D2D1::RectF(pad + 14.0f, 86.0f, pad + 132.0f, 110.0f),
+                        badgeText, badgeBg, badgeFg, hasReady);
+    s->theme->DrawTextLine(rt, adbPath.empty() ? L"ADB not found" : adbPath, s->theme->BodySmallFont(),
+                           D2D1::RectF(pad + 144.0f, 86.0f, w - pad - 14.0f, 110.0f), c.muted.d2d);
+
+    s->theme->DrawTextLine(rt, headline, s->theme->BodyBoldFont(),
+                           D2D1::RectF(pad + 14.0f, 116.0f, w - pad - 14.0f, 138.0f), c.ink.d2d);
+    s->theme->DrawTextLine(rt, detail, s->theme->BodySmallFont(),
+                           D2D1::RectF(pad + 14.0f, 141.0f, w - pad - 14.0f, 163.0f), c.muted.d2d);
+
+    // Beginner USB Debugging Guide Card
+    D2D1_RECT_F guideCard = D2D1::RectF(pad, 186.0f, w - pad, 366.0f);
+    s->theme->DrawRoundedBox(rt, guideCard, 10.0f, c.canvas.d2d, c.line.d2d, 1.0f);
+    s->theme->DrawTextLine(rt, L"Student Guide: How to enable USB Debugging on your Android phone",
+                           s->theme->BodyBoldFont(),
+                           D2D1::RectF(pad + 14.0f, 196.0f, w - pad - 14.0f, 218.0f), c.ink.d2d);
+
+    const wchar_t* steps[4] = {
+        L"1. Open Settings -> About phone (or Software information) on your Android phone.",
+        L"2. Tap 'Build number' 7 times until it says 'You are now a developer!'.",
+        L"3. Open Settings -> System -> Developer options and turn ON 'USB debugging'.",
+        L"4. Plug in USB cable (pick 'File Transfer / MTP') and tap 'Allow' on the prompt."
+    };
+    float stepY = 224.0f;
+    for (int i = 0; i < 4; ++i) {
+        s->theme->DrawTextLine(rt, steps[i], s->theme->BodyFont(),
+                               D2D1::RectF(pad + 14.0f, stepY, w - pad - 14.0f, stepY + 24.0f), c.ink.d2d);
+        stepY += 27.0f;
+    }
+    s->theme->DrawTextLine(rt, L"Auto-detect checks USB every second. Once allowed, your HTML app installs & opens!",
+                           s->theme->BodySmallFont(),
+                           D2D1::RectF(pad + 14.0f, 336.0f, w - pad - 14.0f, 358.0f), c.muted.d2d);
+
+    // Dedicated live feedback banner (strictly above footer buttons, never overlaid)
+    float bannerTop = 378.0f;
+    float bannerBottom = s->rLeftBtn.top - 12.0f;
+    if (bannerBottom - bannerTop >= 30.0f) {
+        D2D1_RECT_F banner = D2D1::RectF(pad, bannerTop, w - pad, bannerBottom);
+        D2D1_COLOR_F bFill = launched ? c.successBg.d2d : c.surface.d2d;
+        D2D1_COLOR_F bStroke = launched ? c.success.d2d : c.line.d2d;
+        s->theme->DrawRoundedBox(rt, banner, 8.0f, bFill, bStroke, 1.0f);
+
+        std::wstring feedback = !statusLine.empty()
+            ? statusLine
+            : (hasReady ? L"Device ready. Click 'Install & Launch on Phone' to install and open your app."
+                        : L"Waiting for USB connection...");
+        D2D1_COLOR_F stCol = launched ? c.success.d2d : (!statusLine.empty() ? c.ink.d2d : c.muted.d2d);
+        s->theme->DrawTextLine(rt, feedback,
+                               launched ? s->theme->BodySmallBoldFont() : s->theme->BodySmallFont(),
+                               D2D1::RectF(pad + 14.0f, bannerTop, w - pad - 14.0f, bannerBottom), stCol);
+    }
+
+    // Buttons
+    ButtonVisual leftBtn{};
+    leftBtn.rect = s->rLeftBtn;
+    leftBtn.label = adbPath.empty() ? L"Download ADB (~12 MB)" : L"Refresh USB";
+    leftBtn.icon = adbPath.empty() ? IconId::Tools : IconId::Rocket;
+    leftBtn.hasIcon = true;
+    leftBtn.enabled = !busy;
+    leftBtn.hovered = (s->hoverId == kPhoneLeftBtn);
+    leftBtn.pressed = (s->pressedId == kPhoneLeftBtn);
+    s->theme->DrawButton(rt, leftBtn);
+
+    ButtonVisual closeBtn{};
+    closeBtn.rect = s->rCloseBtn;
+    closeBtn.label = L"Close";
+    closeBtn.enabled = !busy;
+    closeBtn.hovered = (s->hoverId == kPhoneCloseBtn);
+    closeBtn.pressed = (s->pressedId == kPhoneCloseBtn);
+    s->theme->DrawButton(rt, closeBtn);
+
+    ButtonVisual launchBtn{};
+    launchBtn.rect = s->rLaunchBtn;
+    launchBtn.label = busy ? L"Working..."
+        : (launched ? L"Launch Again on Phone" : L"Install & Launch on Phone");
+    launchBtn.icon = IconId::Rocket;
+    launchBtn.hasIcon = true;
+    launchBtn.primary = true;
+    launchBtn.gradient = true;
+    launchBtn.enabled = !busy && hasReady;
+    launchBtn.hovered = (s->hoverId == kPhoneLaunchBtn);
+    launchBtn.pressed = (s->pressedId == kPhoneLaunchBtn);
+    s->theme->DrawButton(rt, launchBtn);
+
+    s->backbuffer.EndAndBlit(targetDc);
+}
+
+LRESULT CALLBACK PhoneDialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* s = reinterpret_cast<PhoneDialogState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_CREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            s = reinterpret_cast<PhoneDialogState*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(s));
+            s->hwnd = hwnd;
+            s->dpi = GetDpiForWindow(hwnd);
+            s->theme->ApplyWindowTitleBarTheme(hwnd);
+            s->shared = std::make_shared<PhoneShared>();
+            s->shared->adbPath = s->params->adbPath;
+            s->shared->licEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            LayoutPhoneDialog(s, rc.right, rc.bottom);
+            SetTimer(hwnd, kPhonePollTimer, 1200, nullptr);
+            StartPhonePoll(s);
+            return 0;
+        }
+        case WM_SIZE:
+            if (s) {
+                LayoutPhoneDialog(s, LOWORD(lParam), HIWORD(lParam));
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_TIMER:
+            if (s && wParam == kPhonePollTimer && !s->shared->opBusy.load()) {
+                StartPhonePoll(s);
+            }
+            return 0;
+        case WM_PHONE_POLL_RESULT:
+            if (s) {
+                bool shouldAutoLaunch = false;
+                {
+                    std::lock_guard<std::mutex> lk(s->shared->mutex);
+                    if (!s->shared->adbPath.empty()) {
+                        s->params->adbPath = s->shared->adbPath;
+                    }
+                    if (s->params->autoLaunchWhenConnected && !s->shared->autoLaunchConsumed && !s->shared->opBusy.load()) {
+                        for (const auto& d : s->shared->devices) {
+                            if (d.state == L"device") {
+                                s->shared->autoLaunchConsumed = true;
+                                shouldAutoLaunch = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                if (shouldAutoLaunch) {
+                    StartPhoneLaunchOp(s);
+                }
+            }
+            return 0;
+        case WM_PHONE_STATUS_LINE: {
+            auto* msgPtr = reinterpret_cast<std::wstring*>(lParam);
+            if (s && msgPtr) {
+                std::wstring line = Trim(*msgPtr);
+                if (!line.empty()) {
+                    std::lock_guard<std::mutex> lk(s->shared->mutex);
+                    s->shared->statusLine = line;
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            delete msgPtr;
+            return 0;
+        }
+        case WM_PHONE_OP_DONE:
+            if (s) {
+                if (wParam == 2) {
+                    std::lock_guard<std::mutex> lk(s->shared->mutex);
+                    if (!s->shared->adbPath.empty()) {
+                        s->params->adbPath = s->shared->adbPath;
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                StartPhonePoll(s);
+            }
+            return 0;
+        case WM_PHONE_ASK_LICENSE:
+            if (s && s->shared) {
+                std::wstring terms;
+                {
+                    std::lock_guard<std::mutex> lk(s->shared->mutex);
+                    terms = s->shared->licTerms;
+                }
+                bool accepted = ShowLicenseDialog(hwnd, *s->theme, terms);
+                {
+                    std::lock_guard<std::mutex> lk(s->shared->mutex);
+                    s->shared->licAccepted = accepted;
+                }
+                if (s->shared->licEvent) SetEvent(s->shared->licEvent);
+            }
+            return 0;
+        case WM_MOUSEMOVE:
+            if (s) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                float x = PxToDips(static_cast<short>(LOWORD(lParam)), s->dpi);
+                float y = PxToDips(static_cast<short>(HIWORD(lParam)), s->dpi);
+                int hit = HitTestPhone(s, x, y);
+                if (hit != s->hoverId) {
+                    s->hoverId = hit;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        case WM_MOUSELEAVE:
+            if (s && s->hoverId != 0) {
+                s->hoverId = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+            if (s) {
+                float x = PxToDips(static_cast<short>(LOWORD(lParam)), s->dpi);
+                float y = PxToDips(static_cast<short>(HIWORD(lParam)), s->dpi);
+                s->pressedId = HitTestPhone(s, x, y);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (s) {
+                float x = PxToDips(static_cast<short>(LOWORD(lParam)), s->dpi);
+                float y = PxToDips(static_cast<short>(HIWORD(lParam)), s->dpi);
+                int hit = HitTestPhone(s, x, y);
+                int down = s->pressedId;
+                s->pressedId = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                if (hit != 0 && hit == down && !s->shared->opBusy.load()) {
+                    if (hit == kPhoneLeftBtn) {
+                        std::wstring adb;
+                        {
+                            std::lock_guard<std::mutex> lk(s->shared->mutex);
+                            adb = s->shared->adbPath;
+                        }
+                        if (adb.empty()) {
+                            StartPhoneDownloadAdbOp(s);
+                        } else {
+                            StartPhonePoll(s);
+                        }
+                    } else if (hit == kPhoneCloseBtn) {
+                        DestroyWindow(hwnd);
+                    } else if (hit == kPhoneLaunchBtn) {
+                        StartPhoneLaunchOp(s);
+                    }
+                }
+            }
+            return 0;
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE && s && !s->shared->opBusy.load()) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        case WM_PAINT:
+            if (s) {
+                PAINTSTRUCT ps{};
+                HDC hdc = BeginPaint(hwnd, &ps);
+                PaintPhoneDialog(s, hdc);
+                EndPaint(hwnd, &ps);
+            }
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_DESTROY:
+            KillTimer(hwnd, kPhonePollTimer);
+            if (s) {
+                if (s->shared) {
+                    s->shared->alive = false;
+                    if (s->shared->licEvent) {
+                        SetEvent(s->shared->licEvent);
+                        CloseHandle(s->shared->licEvent);
+                        s->shared->licEvent = nullptr;
+                    }
+                }
+                s->backbuffer.Reset();
+            }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool ShowPhoneRunnerDialog(HWND parent, ThemeResources& theme, PhoneRunnerParams& params) {
+    RegisterDialogClass(L"SanPhoneRunnerDialog", PhoneDialogProc);
+    PhoneDialogState state{};
+    state.theme = &theme;
+    state.params = &params;
+
+    HWND dlg = CreateCenteredModal(
+        parent, L"SanPhoneRunnerDialog", L"Connect & Run on Android Phone", 652.0f, 478.0f,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, &state);
+    if (!dlg) return false;
+    RunModalLoop(parent, dlg);
+    return state.shared ? state.shared->launchSucceeded : false;
 }
 
 } // namespace san

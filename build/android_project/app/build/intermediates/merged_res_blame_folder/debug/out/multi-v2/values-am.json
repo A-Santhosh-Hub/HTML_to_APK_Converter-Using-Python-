@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.santhosh.mywebapp-mergeDebugResources-30:/values-am/values-am.xml",
+            "outputFile": "com.santhosh.sanstudiovscode.app-mergeDebugResources-30:/values-am/values-am.xml",
             "map": [
                 {
                     "source": "C:\\Users\\santh\\.gradle\\caches\\transforms-3\\99dc24b8086e9e02f60cbc0643cdc897\\transformed\\material-1.11.0\\res\\values-am\\values-am.xml",

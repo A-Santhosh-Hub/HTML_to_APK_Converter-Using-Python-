@@ -9,6 +9,7 @@ add_executable(HtmlToApkBuilder WIN32
     src/main.cpp
     src/theme.cpp
     src/backend.cpp
+    src/native_engine.cpp
     src/dialogs.cpp
     src/app_window.cpp
     res/app.rc
@@ -35,6 +36,8 @@ target_link_libraries(HtmlToApkBuilder PRIVATE
     shell32
     ole32
     advapi32
+    winhttp
+    bcrypt
     user32
     gdi32
 )

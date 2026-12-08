@@ -268,7 +268,7 @@ def install_sdk_packages(manager: Path, sdk: Path, java: Path, report, ask) -> N
     windows = sys.platform == "win32"
     flags = subprocess.CREATE_NO_WINDOW if windows else 0
     command = ["cmd.exe", "/d", "/c", r".\sdkmanager.bat"] if windows else [str(manager)]
-    command += ["--install", f"platforms;android-{COMPILE_SDK}", f"build-tools;{BUILD_TOOLS}"]
+    command += ["--install", f"platforms;android-{COMPILE_SDK}", f"build-tools;{BUILD_TOOLS}", "platform-tools"]
     report("Installing the Android platform and build tools...\n")
     with subprocess.Popen(command, cwd=manager.parent, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, creationflags=flags) as process:

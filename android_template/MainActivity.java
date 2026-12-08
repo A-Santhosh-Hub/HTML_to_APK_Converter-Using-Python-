@@ -15,6 +15,8 @@ import android.os.Process;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
@@ -74,6 +76,8 @@ public class MainActivity extends AppCompatActivity {
     private byte[] pendingSave;
     private AlertDialog previewDialog;
     private AlertDialog downloadDialog;
+    private View customView;
+    private WebChromeClient.CustomViewCallback customViewCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -86,6 +90,7 @@ public class MainActivity extends AppCompatActivity {
         WebSettings settings = webView.getSettings();
         configureWebView(settings);
         settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
         settings.setGeolocationEnabled(WebPermissions.LOCATION);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setLoadWithOverviewMode(true);
@@ -198,6 +203,31 @@ public class MainActivity extends AppCompatActivity {
                     .show();
                 return true;
             }
+
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customView != null) {
+                    onHideCustomView();
+                    return;
+                }
+                customView = view;
+                customViewCallback = callback;
+                ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+                decor.addView(view, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+
+            @Override
+            public void onHideCustomView() {
+                if (customView == null) return;
+                ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+                decor.removeView(customView);
+                customView = null;
+                if (customViewCallback != null) {
+                    customViewCallback.onCustomViewHidden();
+                    customViewCallback = null;
+                }
+            }
         });
         webView.setDownloadListener((url, agent, disposition, mime, length) -> {
             if (url == null) return;
@@ -278,7 +308,7 @@ public class MainActivity extends AppCompatActivity {
             mime.equals("application/javascript") || mime.equals("image/svg+xml")) ? "UTF-8" : null;
         return new WebResourceResponse(mime, encoding, 200, "OK",
             Collections.singletonMap("Permissions-Policy",
-                "camera=(self), microphone=(self), geolocation=(self)"),
+                "camera=(self), microphone=(self), geolocation=(self), clipboard-read=(self), clipboard-write=(self), fullscreen=(self)"),
             getAssets().open("site/" + asset));
     }
 
@@ -645,7 +675,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
-        if (webView.canGoBack()) webView.goBack();
+        if (customView != null) webView.getWebChromeClient().onHideCustomView();
+        else if (webView.canGoBack()) webView.goBack();
         else super.onBackPressed();
     }
 

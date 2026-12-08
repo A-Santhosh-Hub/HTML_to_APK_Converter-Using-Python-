@@ -78,10 +78,23 @@ struct BuildRequest {
     bool projectOnly = false;
 };
 
+struct AndroidProjectBuildRequest {
+    std::wstring baseDir;
+    std::wstring logDir;
+    std::wstring projectDir;
+    std::wstring moduleName = L"app";
+    std::wstring packageId;
+    std::wstring outputApk;
+    std::wstring javaHome;
+    std::wstring androidSdk;
+    bool lowMemory = true;
+};
+
 struct BuildDonePayload {
     int exitCode = 1;
     std::wstring logFile;
     std::wstring outputPath;
+    std::wstring packageId;
     bool projectOnly = false;
 };
 
@@ -122,6 +135,8 @@ bool FileExists(const std::wstring& path);
 bool DirExists(const std::wstring& path);
 bool NonEmptyFileExists(const std::wstring& path);
 bool EnsureDirectoryTree(const std::wstring& path);
+bool IsDirWritable(const std::wstring& path);
+std::wstring DefaultUserDataDir();
 
 std::wstring FindBaseDir();
 std::wstring PreferencesFilePath();
@@ -155,6 +170,7 @@ std::wstring HistoryResult(const std::wstring& content);
 std::wstring FindPythonExecutable();
 
 void StartBuildThread(HWND notifyHwnd, const BuildRequest& req);
+void StartAndroidProjectBuildThread(HWND notifyHwnd, const AndroidProjectBuildRequest& req);
 void StartSetupThread(HWND notifyHwnd, const SetupRequest& req, SetupLicenseSession* licenseSession);
 
 bool BrowseForFolder(HWND owner, const wchar_t* title, std::wstring& outPath);

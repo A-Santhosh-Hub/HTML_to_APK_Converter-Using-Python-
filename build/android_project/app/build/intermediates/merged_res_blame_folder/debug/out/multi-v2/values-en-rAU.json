@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.santhosh.mywebapp-mergeDebugResources-30:/values-en-rAU/values-en-rAU.xml",
+            "outputFile": "com.santhosh.sanstudiovscode.app-mergeDebugResources-30:/values-en-rAU/values-en-rAU.xml",
             "map": [
                 {
                     "source": "C:\\Users\\santh\\.gradle\\caches\\transforms-3\\60f9bab79c5ba5b4c82ae8c6a17130c1\\transformed\\appcompat-1.6.1\\res\\values-en-rAU\\values-en-rAU.xml",

@@ -5,10 +5,10 @@ plugins {
 android {
     compileSdk 34
     buildToolsVersion "34.0.0"
-    namespace 'com.santhosh.mywebapp'
+    namespace 'com.santhosh.sanstudiovscode'
 
     defaultConfig {
-        applicationId "com.santhosh.mywebapp"
+        applicationId "com.santhosh.sanstudiovscode"
         minSdk 24
         targetSdk 34
         versionCode 10

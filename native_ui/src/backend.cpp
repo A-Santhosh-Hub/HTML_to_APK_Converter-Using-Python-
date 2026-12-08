@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "native_engine.h"
 
 #include <commdlg.h>
 #include <shlobj.h>
@@ -277,6 +278,8 @@ std::vector<std::wstring> GlobJdkDirs(const std::wstring& parent) {
 std::wstring FindJava(const std::wstring& managedRoot) {
     std::vector<std::wstring> candidates;
     candidates.push_back(JoinPath(managedRoot, L"jdk-17"));
+    std::wstring userToolchain = JoinPath(DefaultUserDataDir(), L"toolchain");
+    candidates.push_back(JoinPath(userToolchain, L"jdk-17"));
 
     std::wstring javaHome = GetEnvVar(L"JAVA_HOME");
     if (!javaHome.empty()) candidates.push_back(javaHome);
@@ -387,6 +390,8 @@ bool SdkReady(const std::wstring& sdk) {
 std::wstring FindSdk(const std::wstring& managedRoot) {
     std::vector<std::wstring> candidates;
     candidates.push_back(JoinPath(managedRoot, L"android-sdk"));
+    std::wstring userToolchain = JoinPath(DefaultUserDataDir(), L"toolchain");
+    candidates.push_back(JoinPath(userToolchain, L"android-sdk"));
     for (const wchar_t* env : {L"ANDROID_HOME", L"ANDROID_SDK_ROOT"}) {
         std::wstring v = GetEnvVar(env);
         if (!v.empty()) candidates.push_back(v);
@@ -672,10 +677,25 @@ std::wstring FindBaseDir() {
     return ParentDir(exePath);
 }
 
-std::wstring PreferencesFilePath() {
+std::wstring DefaultUserDataDir() {
     std::wstring base = GetEnvVar(L"LOCALAPPDATA");
-    if (base.empty()) base = JoinPath(GetEnvVar(L"USERPROFILE"), L".config");
-    return JoinPath(JoinPath(base, L"HtmlToApkBuilder"), L"desktop.json");
+    if (base.empty()) base = JoinPath(GetEnvVar(L"USERPROFILE"), L"AppData\\Local");
+    return JoinPath(base, L"HtmlToApkBuilder");
+}
+
+bool IsDirWritable(const std::wstring& path) {
+    if (path.empty()) return false;
+    if (!EnsureDirectoryTree(path)) return false;
+    std::wstring probe = JoinPath(path, L".write_probe_" + TimestampString() + L".tmp");
+    HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    return true;
+}
+
+std::wstring PreferencesFilePath() {
+    return JoinPath(DefaultUserDataDir(), L"desktop.json");
 }
 
 std::map<std::wstring, std::wstring> ReadPreferences() {
@@ -735,7 +755,8 @@ DetectedTools DetectTools(const std::map<std::wstring, std::wstring>& prefs, con
     if (itJava != prefs.end() && !itJava->second.empty()) {
         std::wstring candidate = FullPathOf(ExpandHome(itJava->second));
         if (IsSupportedJdk(candidate)) java = candidate;
-    } else {
+    }
+    if (java.empty()) {
         java = FindJava(managed);
     }
 
@@ -744,7 +765,8 @@ DetectedTools DetectTools(const std::map<std::wstring, std::wstring>& prefs, con
     if (itSdk != prefs.end() && !itSdk->second.empty()) {
         std::wstring candidate = FullPathOf(ExpandHome(itSdk->second));
         if (SdkReady(candidate)) sdk = candidate;
-    } else {
+    }
+    if (sdk.empty()) {
         sdk = FindSdk(managed);
     }
     return DetectedTools{java, sdk};
@@ -1020,8 +1042,12 @@ void StartDeepToolScanThread(HWND notifyHwnd, const std::wstring& baseDir,
                 priorityDirs.push_back(JoinPath(profile, L"Documents"));
             }
             for (const auto& dir : priorityDirs) {
-                DeepScanFolder(dir, 2, res->javaPath, res->sdkPath);
+                DeepScanFolder(dir, 3, res->javaPath, res->sdkPath);
                 if (!res->javaPath.empty() && !res->sdkPath.empty()) break;
+            }
+            if (res->javaPath.empty() || res->sdkPath.empty()) {
+                std::wstring userApp = JoinPath(DefaultUserDataDir(), L"toolchain");
+                DeepScanFolder(userApp, 3, res->javaPath, res->sdkPath);
             }
         }
 
@@ -1171,7 +1197,6 @@ void StartBuildThread(HWND notifyHwnd, const BuildRequest& req) {
     std::thread([notifyHwnd, req]() {
         EnsureDirectoryTree(req.logDir);
         std::wstring logFile = JoinPath(req.logDir, L"desktop_" + TimestampString() + L".log");
-        std::string utf8Log;
 
         std::ofstream logStream(logFile, std::ios::binary | std::ios::out);
         std::wstring savedLog = logStream.is_open() ? logFile : L"";
@@ -1183,136 +1208,72 @@ void StartBuildThread(HWND notifyHwnd, const BuildRequest& req) {
             }
         };
 
-        int exitCode = 1;
-        std::wstring python = FindPythonExecutable();
-        if (python.empty()) {
-            std::wstring err = L"Could not run or log the build: Python 3.10 or later was not found on PATH.\n";
-            PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, err);
-            writeLog(WideToUtf8(err));
-        } else {
-            std::vector<std::wstring> args;
-            if (LowerAscii(FileNameOnly(python)) == L"py.exe") {
-                args.push_back(L"-3");
-            }
-            args.push_back(L"-u");
-            args.push_back(JoinPath(req.baseDir, L"converter.py"));
-            args.push_back(L"--input"); args.push_back(req.source);
-            args.push_back(L"--name"); args.push_back(req.name);
-            args.push_back(L"--package"); args.push_back(req.packageId);
-            args.push_back(L"--version-name"); args.push_back(req.versionName);
-            if (!req.versionCode.empty()) {
-                args.push_back(L"--version-code"); args.push_back(req.versionCode);
-            }
-            if (!req.advanced.entry.empty()) {
-                args.push_back(L"--entry"); args.push_back(req.advanced.entry);
-            }
-            if (!req.advanced.icon.empty()) {
-                args.push_back(L"--icon"); args.push_back(req.advanced.icon);
-            }
-            if (!req.advanced.orientation.empty()) {
-                args.push_back(L"--orientation"); args.push_back(req.advanced.orientation);
-            }
-            if (!req.advanced.permissions.empty()) {
-                args.push_back(L"--permissions"); args.push_back(req.advanced.permissions);
-            }
-            if (req.advanced.offline) args.push_back(L"--offline");
-            if (req.advanced.spa) args.push_back(L"--spa");
-            if (req.advanced.lowMemory) args.push_back(L"--low-memory");
-            if (req.projectOnly) {
-                args.push_back(L"--project-only");
-            } else {
-                args.push_back(L"--output"); args.push_back(req.outputApk);
-            }
+        auto report = [&](const std::wstring& line) {
+            std::wstring withNl = line;
+            withNl.erase(std::remove(withNl.begin(), withNl.end(), L'\r'), withNl.end());
+            if (withNl.empty() || withNl.back() != L'\n') withNl.push_back(L'\n');
+            writeLog(WideToUtf8(withNl));
+            PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, withNl);
+        };
 
-            std::wstring cmdLine = QuoteArg(python);
-            for (const auto& a : args) {
-                cmdLine += L" " + QuoteArg(a);
-            }
+        std::wstring actualOut = req.projectOnly
+            ? JoinPath(req.baseDir, L"build\\android_project")
+            : req.outputApk;
+        int exitCode = RunNativeBuild(req, report, actualOut);
 
-            SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-            HANDLE hRead = nullptr, hWrite = nullptr;
-            HANDLE hNullIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                         &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (CreatePipe(&hRead, &hWrite, &sa, 0)) {
-                SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
-
-                STARTUPINFOW si{};
-                si.cb = sizeof(si);
-                si.dwFlags = STARTF_USESTDHANDLES;
-                si.hStdInput = hNullIn;
-                si.hStdOutput = hWrite;
-                si.hStdError = hWrite;
-
-                PROCESS_INFORMATION pi{};
-                std::vector<wchar_t> envBlock = BuildProcessEnvironmentBlock(
-                    req.projectOnly ? L"" : req.javaHome,
-                    req.projectOnly ? L"" : req.androidSdk);
-
-                BOOL created = CreateProcessW(
-                    nullptr, cmdLine.data(), nullptr, nullptr, TRUE,
-                    CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                    envBlock.data(), req.baseDir.c_str(), &si, &pi);
-
-                CloseHandle(hWrite);
-                if (hNullIn != INVALID_HANDLE_VALUE) CloseHandle(hNullIn);
-
-                if (!created) {
-                    CloseHandle(hRead);
-                    std::wstring err = L"Could not run or log the build: CreateProcess failed.\n";
-                    PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, err);
-                    writeLog(WideToUtf8(err));
-                } else {
-                    std::string pending;
-                    char buffer[4096];
-                    DWORD bytesRead = 0;
-                    while (ReadFile(hRead, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead > 0) {
-                        pending.append(buffer, bytesRead);
-                        size_t pos = 0;
-                        while (true) {
-                            size_t nl = pending.find('\n', pos);
-                            if (nl == std::string::npos) break;
-                            std::string rawLine = pending.substr(pos, nl - pos + 1);
-                            pos = nl + 1;
-                            // Normalize CRLF -> LF for log display.
-                            std::string clean;
-                            clean.reserve(rawLine.size());
-                            for (char ch : rawLine) {
-                                if (ch != '\r') clean.push_back(ch);
-                            }
-                            writeLog(clean);
-                            PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, Utf8ToWide(clean));
-                        }
-                        if (pos > 0) pending.erase(0, pos);
-                    }
-                    if (!pending.empty()) {
-                        writeLog(pending);
-                        PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, Utf8ToWide(pending));
-                    }
-                    CloseHandle(hRead);
-                    WaitForSingleObject(pi.hProcess, INFINITE);
-                    DWORD dwExit = 1;
-                    GetExitCodeProcess(pi.hProcess, &dwExit);
-                    exitCode = static_cast<int>(dwExit);
-                    CloseHandle(pi.hThread);
-                    CloseHandle(pi.hProcess);
-
-                    std::string outcome = (exitCode != 0) ? "Failed"
-                        : (req.projectOnly ? "Project generated" : "APK built");
-                    writeLog("Desktop result: " + outcome + "\n");
-                }
-            } else {
-                if (hNullIn != INVALID_HANDLE_VALUE) CloseHandle(hNullIn);
-                std::wstring err = L"Could not run or log the build: pipe creation failed.\n";
-                PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, err);
-                writeLog(WideToUtf8(err));
-            }
-        }
+        std::string outcome = (exitCode != 0) ? "Failed"
+            : (req.projectOnly ? "Project generated" : "APK built");
+        writeLog("Desktop result: " + outcome + "\n");
 
         auto* done = new BuildDonePayload{
             exitCode,
             savedLog,
-            req.projectOnly ? JoinPath(req.baseDir, L"build\\android_project") : req.outputApk,
+            actualOut,
+            req.packageId,
             req.projectOnly
+        };
+        if (!PostMessageW(notifyHwnd, WM_APP_BUILD_DONE, 0, reinterpret_cast<LPARAM>(done))) {
+            delete done;
+        }
+    }).detach();
+}
+
+void StartAndroidProjectBuildThread(HWND notifyHwnd, const AndroidProjectBuildRequest& req) {
+    std::thread([notifyHwnd, req]() {
+        EnsureDirectoryTree(req.logDir);
+        std::wstring logFile = JoinPath(req.logDir, L"desktop_" + TimestampString() + L".log");
+
+        std::ofstream logStream(logFile, std::ios::binary | std::ios::out);
+        std::wstring savedLog = logStream.is_open() ? logFile : L"";
+
+        auto writeLog = [&](const std::string& bytes) {
+            if (logStream.is_open()) {
+                logStream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                logStream.flush();
+            }
+        };
+
+        auto report = [&](const std::wstring& line) {
+            std::wstring withNl = line;
+            withNl.erase(std::remove(withNl.begin(), withNl.end(), L'\r'), withNl.end());
+            if (withNl.empty() || withNl.back() != L'\n') withNl.push_back(L'\n');
+            writeLog(WideToUtf8(withNl));
+            PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, withNl);
+        };
+
+        std::wstring actualApk = req.outputApk;
+        std::wstring detectedPkg = req.packageId;
+        int exitCode = RunNativeAndroidProjectBuild(req, report, actualApk, detectedPkg);
+
+        std::string outcome = (exitCode != 0) ? "Failed" : "APK built";
+        writeLog("Desktop result: " + outcome + "\n");
+
+        auto* done = new BuildDonePayload{
+            exitCode,
+            savedLog,
+            actualApk,
+            detectedPkg,
+            false
         };
         if (!PostMessageW(notifyHwnd, WM_APP_BUILD_DONE, 0, reinterpret_cast<LPARAM>(done))) {
             delete done;
@@ -1334,130 +1295,44 @@ void StartSetupThread(HWND notifyHwnd, const SetupRequest& req, SetupLicenseSess
             }
         };
 
+        auto report = [&](const std::wstring& line) {
+            std::wstring withNl = line;
+            withNl.erase(std::remove(withNl.begin(), withNl.end(), L'\r'), withNl.end());
+            if (withNl.empty() || withNl.back() != L'\n') withNl.push_back(L'\n');
+            writeLog(WideToUtf8(withNl));
+            PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, withNl);
+        };
+
+        auto askLicense = [&](const std::wstring& terms) -> bool {
+            if (!licenseSession) return false;
+            licenseSession->terms = terms;
+            licenseSession->accepted = false;
+            ResetEvent(licenseSession->responseEvent);
+            PostMessageW(notifyHwnd, WM_APP_SETUP_LICENSE, 0, reinterpret_cast<LPARAM>(licenseSession));
+            WaitForSingleObject(licenseSession->responseEvent, INFINITE);
+            return licenseSession->accepted;
+        };
+
         auto* done = new SetupDonePayload{};
         done->destination = req.destination;
         done->logFile = savedLog;
 
-        std::wstring python = FindPythonExecutable();
-        if (python.empty()) {
-            done->error = L"Python 3.10 or later is required to download Android build tools.";
-            std::wstring line = L"[ERROR] " + done->error + L"\n";
-            writeLog(WideToUtf8(line));
-            PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, line);
-            PostMessageW(notifyHwnd, WM_APP_SETUP_DONE, 0, reinterpret_cast<LPARAM>(done));
-            return;
+        std::wstring outJava;
+        std::wstring outSdk;
+        bool cancelled = false;
+        std::wstring err;
+
+        bool ok = RunNativeToolsSetup(req, report, askLicense, outJava, outSdk, cancelled, err);
+        if (!ok && !err.empty()) {
+            report(L"[ERROR] " + err + L"\n");
         }
+        done->ok = ok;
+        done->javaPath = outJava;
+        done->sdkPath = outSdk;
+        done->error = err;
 
-        std::vector<std::wstring> args;
-        if (LowerAscii(FileNameOnly(python)) == L"py.exe") args.push_back(L"-3");
-        args.push_back(L"-u");
-        args.push_back(JoinPath(req.baseDir, L"toolchain.py"));
-        args.push_back(L"--desktop-setup");
-        args.push_back(L"--destination"); args.push_back(req.destination);
-        if (!req.javaOverride.empty()) {
-            args.push_back(L"--java"); args.push_back(req.javaOverride);
-        }
-        if (!req.sdkOverride.empty()) {
-            args.push_back(L"--sdk"); args.push_back(req.sdkOverride);
-        }
-
-        std::wstring cmdLine = QuoteArg(python);
-        for (const auto& a : args) cmdLine += L" " + QuoteArg(a);
-
-        SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-        HANDLE outRead = nullptr, outWrite = nullptr;
-        HANDLE inRead = nullptr, inWrite = nullptr;
-        if (CreatePipe(&outRead, &outWrite, &sa, 0) && CreatePipe(&inRead, &inWrite, &sa, 0)) {
-            SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
-            SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
-
-            STARTUPINFOW si{};
-            si.cb = sizeof(si);
-            si.dwFlags = STARTF_USESTDHANDLES;
-            si.hStdInput = inRead;
-            si.hStdOutput = outWrite;
-            si.hStdError = outWrite;
-
-            PROCESS_INFORMATION pi{};
-            std::vector<wchar_t> envBlock = BuildProcessEnvironmentBlock(L"", L"");
-            BOOL created = CreateProcessW(
-                nullptr, cmdLine.data(), nullptr, nullptr, TRUE,
-                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                envBlock.data(), req.baseDir.c_str(), &si, &pi);
-
-            CloseHandle(outWrite);
-            CloseHandle(inRead);
-
-            if (!created) {
-                CloseHandle(outRead);
-                CloseHandle(inWrite);
-                done->error = L"Could not start tool setup process.";
-                std::wstring line = L"[ERROR] " + done->error + L"\n";
-                writeLog(WideToUtf8(line));
-                PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, line);
-            } else {
-                const std::string licPrefix = "__SDK_LICENSE_B64__:";
-                const std::string resPrefix = "__SETUP_RESULT__:";
-                std::string pending;
-                char buffer[4096];
-                DWORD bytesRead = 0;
-
-                auto handleLine = [&](std::string line) {
-                    line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
-                    if (line.rfind(licPrefix, 0) == 0) {
-                        std::string b64 = line.substr(licPrefix.size());
-                        if (!b64.empty() && b64.back() == '\n') b64.pop_back();
-                        std::vector<uint8_t> raw = Base64Decode(b64);
-                        std::string termsUtf8(raw.begin(), raw.end());
-                        licenseSession->terms = Utf8ToWide(termsUtf8);
-                        licenseSession->accepted = false;
-                        ResetEvent(licenseSession->responseEvent);
-                        PostMessageW(notifyHwnd, WM_APP_SETUP_LICENSE, 0, reinterpret_cast<LPARAM>(licenseSession));
-                        WaitForSingleObject(licenseSession->responseEvent, INFINITE);
-                        const char* reply = licenseSession->accepted ? "y\n" : "n\n";
-                        DWORD written = 0;
-                        WriteFile(inWrite, reply, 2, &written, nullptr);
-                    } else if (line.rfind(resPrefix, 0) == 0) {
-                        auto parsed = ParseFlatJsonMap(line.substr(resPrefix.size()));
-                        done->ok = (parsed["ok"] == "true");
-                        done->javaPath = Utf8ToWide(parsed["java"]);
-                        done->sdkPath = Utf8ToWide(parsed["sdk"]);
-                        done->error = Utf8ToWide(parsed["error"]);
-                        std::string outcome = done->ok ? "Tools ready"
-                            : (parsed["cancelled"] == "true" ? "Cancelled" : "Failed");
-                        writeLog("Desktop result: " + outcome + "\n");
-                    } else {
-                        writeLog(line);
-                        PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, Utf8ToWide(line));
-                    }
-                };
-
-                while (ReadFile(outRead, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead > 0) {
-                    pending.append(buffer, bytesRead);
-                    size_t pos = 0;
-                    while (true) {
-                        size_t nl = pending.find('\n', pos);
-                        if (nl == std::string::npos) break;
-                        handleLine(pending.substr(pos, nl - pos + 1));
-                        pos = nl + 1;
-                    }
-                    if (pos > 0) pending.erase(0, pos);
-                }
-                if (!pending.empty()) handleLine(pending);
-
-                CloseHandle(outRead);
-                CloseHandle(inWrite);
-                WaitForSingleObject(pi.hProcess, INFINITE);
-                CloseHandle(pi.hThread);
-                CloseHandle(pi.hProcess);
-            }
-        } else {
-            if (outRead) CloseHandle(outRead);
-            if (outWrite) CloseHandle(outWrite);
-            if (inRead) CloseHandle(inRead);
-            if (inWrite) CloseHandle(inWrite);
-            done->error = L"Could not create pipes for tool setup.";
-        }
+        std::string outcome = ok ? "Tools ready" : (cancelled ? "Cancelled" : "Failed");
+        writeLog("Desktop result: " + outcome + "\n");
 
         if (!PostMessageW(notifyHwnd, WM_APP_SETUP_DONE, 0, reinterpret_cast<LPARAM>(done))) {
             delete done;
