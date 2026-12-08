@@ -33,7 +33,8 @@ from converter import (
     BASE_DIR, BUILD_DIR, BUILD_TOOLS, BUILDER_VERSION, COMPILE_SDK, INPUT_DIR, LOG_DIR, OUTPUT_DIR,
     default_package, extract_title_from_html,
 )
-from desktop_theme import PALETTES, apply_styles, choose_fonts
+from desktop_art import icon
+from desktop_theme import PALETTES, apply_build_gradient, apply_styles, choose_fonts
 from toolchain import (
     ANDROID_LICENSE_URL, DEFAULT_MANAGED_ROOT, SDK_ARCHIVES, SetupDeclined,
     detect_tools, find_java, find_sdk, host_key, install_missing_tools,
@@ -42,7 +43,7 @@ from toolchain import (
 
 TITLE = "HTML to APK Builder"
 PREFS = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".config") / "HtmlToApkBuilder" / "desktop.json"
-CREDIT = "Developed By SanStudio"
+PORTFOLIO_URL = "https://a-santhosh-hub.github.io/in/"
 APK = "Android APK"
 PROJECT = "Android Studio project"
 
@@ -192,6 +193,11 @@ class BuilderWindow:
         self.live_log = deque(maxlen=4000)
         self.history_paths = {}
         self.page = "Project"
+        self.icon_widgets = []
+        self.icon_cache = {}
+        self.hero_photo = None
+        self.section_captions = []
+        self.gradient_update = None
         self.messages = Queue()
         self.running = False
         self.installing = False
@@ -215,7 +221,7 @@ class BuilderWindow:
         }
         self.project_location = tk.StringVar(value=str(BUILD_DIR))
         self.advanced = {"entry": "", "icon": "", "orientation": "auto", "permissions": "auto",
-                         "offline": False, "spa": False, "low-memory": True}
+                         "offline": False, "spa": False, "low-memory": self.preferences.get("low_memory", "on") == "on"}
         self.status = tk.StringVar(value="Ready to build")
         self.detail = tk.StringVar(value="Choose a website folder or a single HTML file.")
         self.root.title(TITLE)
@@ -234,58 +240,98 @@ class BuilderWindow:
     def create_layout(self) -> None:
         self.root.columnconfigure(1, weight=1)
         self.root.rowconfigure(0, weight=1)
-        rail = ttk.Frame(self.root, style="Rail.TFrame", padding=(14, 20, 14, 13), width=174)
+        rail = ttk.Frame(self.root, style="Rail.TFrame", padding=(0, 20, 0, 14), width=193)
         rail.grid(row=0, column=0, sticky="ns")
         rail.grid_propagate(False)
         rail.columnconfigure(0, weight=1)
         rail.rowconfigure(5, weight=1)
         brand = ttk.Frame(rail, style="Rail.TFrame")
-        brand.grid(row=0, column=0, sticky="ew", pady=(6, 29))
-        self.mark = tk.Canvas(brand, width=38, height=38, highlightthickness=0, takefocus=False)
-        self.mark.pack(side="left", padx=(0, 7))
+        brand.grid(row=0, column=0, sticky="ew", padx=14, pady=(5, 25))
+        self.mark = tk.Canvas(brand, width=41, height=41, highlightthickness=0, takefocus=False)
+        self.mark.pack(side="left", padx=(0, 8))
         names = ttk.Frame(brand, style="Rail.TFrame")
         names.pack(side="left")
-        ttk.Label(names, text="SanStudio", style="RailBrand.TLabel").pack(anchor="w")
+        ttk.Button(names, text="SanStudio", style="Brand.Portfolio.TButton", cursor="hand2",
+                   command=self.open_portfolio).pack(anchor="w")
         ttk.Label(names, text="APK Builder", style="RailText.TLabel").pack(anchor="w")
         self.nav = {}
-        for row, page in enumerate(("Project", "Build tools", "Build history"), 1):
+        for row, (page, symbol) in enumerate((
+            ("Project", "folder"), ("Build tools", "tools"),
+            ("Build history", "clock"), ("Settings", "settings"),
+        ), 1):
             button = ttk.Button(rail, text=page, style="Nav.TButton", command=lambda name=page: self.show_page(name))
-            button.grid(row=row, column=0, sticky="ew", pady=(0, 5))
+            self.with_icon(button, symbol, "ink", 20)
+            button.grid(row=row, column=0, sticky="ew", padx=12, pady=(0, 5))
             self.nav[page] = button
-        self.theme_button = ttk.Button(rail, style="Nav.TButton", command=self.toggle_theme)
-        self.theme_button.grid(row=6, column=0, sticky="ew", pady=(0, 11))
-        ttk.Separator(rail).grid(row=7, column=0, sticky="ew", pady=(0, 10))
-        ttk.Label(rail, text=f"Version {BUILDER_VERSION}", style="RailText.TLabel").grid(row=8, column=0, sticky="w")
-        ttk.Label(rail, text=CREDIT, style="RailText.TLabel").grid(row=9, column=0, sticky="w", pady=(3, 0))
 
-        shell = ttk.Frame(self.root, style="Outer.TFrame", padding=(23, 16, 22, 19))
+        self.wave = tk.Canvas(rail, width=1, height=1, highlightthickness=0, takefocus=False)
+        self.wave.grid(row=5, column=0, sticky="nsew")
+        self.wave.bind("<Configure>", self.draw_wave)
+        switch = ttk.Frame(rail, style="Segment.TFrame", padding=3)
+        switch.grid(row=6, column=0, sticky="ew", padx=13, pady=(8, 10))
+        self.theme_buttons = {}
+        for mode, glyph in (("light", "sun"), ("dark", "moon")):
+            button = ttk.Button(switch, text=mode.capitalize(), command=lambda choice=mode: self.set_theme(choice))
+            self.with_icon(button, glyph, "ink", 14)
+            button.pack(side="left", expand=True, fill="x")
+            self.theme_buttons[mode] = button
+        ttk.Separator(rail).grid(row=7, column=0, sticky="ew", padx=13, pady=(0, 10))
+        ttk.Label(rail, text=f"Version {BUILDER_VERSION}", style="RailText.TLabel").grid(row=8, column=0, sticky="w", padx=14)
+        attribution = ttk.Frame(rail, style="Rail.TFrame")
+        attribution.grid(row=9, column=0, sticky="w", padx=14, pady=(3, 0))
+        ttk.Label(attribution, text="Developed By ", style="RailText.TLabel").pack(side="left")
+        ttk.Button(attribution, text="SanStudio", style="Portfolio.TButton", cursor="hand2",
+                   command=self.open_portfolio).pack(side="left")
+
+        shell = ttk.Frame(self.root, style="Outer.TFrame", padding=(21, 13, 20, 18))
         shell.grid(row=0, column=1, sticky="nsew")
-        shell.columnconfigure(0, weight=6, minsize=380)
-        shell.columnconfigure(1, weight=5, minsize=325)
+        shell.columnconfigure(0, weight=5, minsize=365)
+        shell.columnconfigure(1, weight=5, minsize=320)
         shell.rowconfigure(1, weight=1)
         header = ttk.Frame(shell, style="Outer.TFrame")
-        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 15))
-        header.columnconfigure(0, weight=1)
-        self.page_title = ttk.Label(header, style="Title.TLabel")
-        self.page_title.grid(row=0, column=0, sticky="w")
-        self.page_subtitle = ttk.Label(header, style="Subtitle.TLabel")
-        self.page_subtitle.grid(row=1, column=0, sticky="w", pady=(2, 0))
-        self.tool_badge = tk.Label(header, textvariable=self.tool_status, padx=10, pady=5,
-                                   font=(self.families[0], 9, "bold"))
-        self.tool_badge.grid(row=0, column=1, rowspan=2, sticky="e", padx=(8, 0))
-
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 11))
+        header.columnconfigure(1, weight=1)
+        headline = ttk.Frame(header, style="Outer.TFrame")
+        headline.grid(row=0, column=0, sticky="w", pady=(9, 10))
+        title = ttk.Frame(headline, style="Outer.TFrame")
+        title.pack(anchor="w")
+        self.page_title = ttk.Label(title, style="Title.TLabel")
+        self.page_title.pack(side="left")
+        self.title_accent = ttk.Label(title, style="AccentTitle.TLabel")
+        self.title_accent.pack(side="left")
+        self.page_subtitle = ttk.Label(headline, style="Subtitle.TLabel")
+        self.page_subtitle.pack(anchor="w", pady=(1, 0))
+        self.hero_widget = ttk.Label(header, style="Subtitle.TLabel", takefocus=False)
+        try:
+            original = tk.PhotoImage(master=self.root, file=str(BASE_DIR / "desktop_assets" / "android-hero.png"))
+        except tk.TclError:
+            pass
+        else:
+            top, bottom = original.height() // 6, original.height() * 8 // 9
+            factor = max(1, round((bottom - top) / 140))
+            self.hero_photo = tk.PhotoImage(master=self.root)
+            self.hero_photo.tk.call(str(self.hero_photo), "copy", str(original), "-from",
+                                    0, top, original.width(), bottom, "-subsample", factor, factor)
+            self.hero_widget.configure(image=self.hero_photo)
+        self.tool_badge = ttk.Label(header, textvariable=self.tool_status, style="Ready.Badge.TLabel")
+        self.with_icon(self.tool_badge, "check", "success", 16)
+        self.tool_badge.grid(row=0, column=2, sticky="e", padx=(8, 0))
+        self.header = header
+        self.header.bind("<Configure>", self.update_hero)
+        self.root.bind("<Configure>", self.update_hero, add="+")
         stack = ttk.Frame(shell)
         stack.grid(row=1, column=0, sticky="nsew", padx=(0, 11))
         stack.rowconfigure(0, weight=1)
         stack.columnconfigure(0, weight=1)
         self.pages = {}
         for name in self.nav:
-            frame = ttk.Frame(stack, padding=(15, 13))
+            frame = ttk.Frame(stack, style="Glass.TFrame", padding=(16, 13))
             frame.grid(row=0, column=0, sticky="nsew")
             self.pages[name] = frame
         self.create_project_view(self.pages["Project"])
         self.create_tools_view(self.pages["Build tools"])
         self.create_history_view(self.pages["Build history"])
+        self.create_settings_view(self.pages["Settings"])
         self.create_output_view(shell)
         self.show_page("Project")
         self.apply_theme()
@@ -293,81 +339,152 @@ class BuilderWindow:
     def create_project_view(self, frame) -> None:
         frame.columnconfigure((0, 1), weight=1, uniform="form")
         frame.rowconfigure(17, weight=1)
-        ttk.Label(frame, text="Website", style="Heading.TLabel").grid(row=0, column=0, sticky="w")
-        source = ttk.Entry(frame, textvariable=self.fields["source"])
-        source.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        self.section_heading(frame, 0, "link", "Website", "Folders include linked scripts, styles, and images.")
+        source_row = ttk.Frame(frame)
+        source_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        source_row.columnconfigure(0, weight=1)
+        self.icon_entry(source_row, self.fields["source"], "folder", 0, 0)
+        self.with_icon(ttk.Button(source_row, command=self.choose_folder, text="Browse"), "folder", "ink", 17
+                       ).grid(row=0, column=1, padx=(5, 0), sticky="ns")
         ttk.Label(frame, textvariable=self.source_hint, style="Muted.TLabel", wraplength=350
-                  ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+                  ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(3, 0))
         chooser = ttk.Frame(frame)
         chooser.grid(row=3, column=0, columnspan=2, sticky="w", pady=(5, 0))
-        ttk.Button(chooser, text="Choose folder", command=self.choose_folder).pack(side="left", padx=(0, 6))
-        ttk.Button(chooser, text="Choose HTML", command=self.choose_html).pack(side="left")
-        ttk.Separator(frame).grid(row=4, column=0, columnspan=2, sticky="ew", pady=9)
-        ttk.Label(frame, text="App identity", style="Heading.TLabel").grid(row=5, column=0, sticky="w")
-        self.field(frame, 6, "App name", "name", col=0)
-        self.field(frame, 6, "Package ID", "package", col=1)
-        self.field(frame, 8, "Version name", "version", col=0)
-        self.field(frame, 8, "Version code (optional)", "code", col=1)
-        ttk.Separator(frame).grid(row=10, column=0, columnspan=2, sticky="ew", pady=9)
-        ttk.Label(frame, text="Export", style="Heading.TLabel").grid(row=11, column=0, sticky="w")
+        self.with_icon(ttk.Button(chooser, text="Choose folder", style="Accent.TButton",
+                                  command=self.choose_folder), "folder", "on_accent", 18
+                       ).pack(side="left", padx=(0, 8))
+        self.with_icon(ttk.Button(chooser, text="Choose HTML", command=self.choose_html), "code", "ink", 18
+                       ).pack(side="left")
+        ttk.Separator(frame).grid(row=4, column=0, columnspan=2, sticky="ew", pady=8)
+        self.section_heading(frame, 5, "layers", "App identity", "Set the app name and package used by Android.")
+        self.field(frame, 6, "App name", "name", col=0, glyph="rocket")
+        self.field(frame, 6, "Package ID", "package", col=1, glyph="package")
+        self.field(frame, 8, "Version name", "version", col=0, glyph="file")
+        self.field(frame, 8, "Version code (optional)", "code", col=1, glyph="code")
+        ttk.Separator(frame).grid(row=10, column=0, columnspan=2, sticky="ew", pady=8)
+        self.section_heading(frame, 11, "package", "Export", "Choose an APK or an Android Studio project.")
         ttk.Label(frame, text="Build type").grid(row=12, column=0, sticky="w", pady=(5, 2))
         export = ttk.Combobox(frame, values=(APK, PROJECT), state="readonly", textvariable=self.fields["kind"])
-        export.grid(row=13, column=0, sticky="ew", padx=(0, 5))
+        export.grid(row=13, column=0, sticky="ew", padx=(0, 6))
         export.bind("<<ComboboxSelected>>", self.update_export)
-        ttk.Button(frame, text="Advanced options", command=self.advanced_dialog).grid(row=13, column=1, sticky="e")
+        self.with_icon(ttk.Button(frame, text="Advanced options", command=self.advanced_dialog),
+                       "settings", "ink", 17).grid(row=13, column=1, sticky="e")
         self.output_label = ttk.Label(frame, text="APK output file")
         self.output_label.grid(row=14, column=0, columnspan=2, sticky="w", pady=(6, 2))
         destination = ttk.Frame(frame)
         destination.grid(row=15, column=0, columnspan=2, sticky="ew")
         destination.columnconfigure(0, weight=1)
-        self.output_entry = ttk.Entry(destination, textvariable=self.fields["output"])
-        self.output_entry.grid(row=0, column=0, sticky="ew")
-        self.output_browse = ttk.Button(destination, text="Browse", command=self.choose_output)
+        self.output_entry = self.icon_entry(destination, self.fields["output"], "file", 0, 0)
+        self.output_browse = self.with_icon(ttk.Button(destination, text="Browse", command=self.choose_output),
+                                            "folder", "ink", 17)
         self.output_browse.grid(row=0, column=1, padx=(6, 0))
-        self.build_button = ttk.Button(frame, text="Build APK", style="Accent.TButton", command=self.start_build)
-        self.build_button.grid(row=18, column=0, sticky="w", pady=(10, 0))
+        self.build_button = self.with_icon(ttk.Button(frame, text="Build APK", style="Accent.TButton",
+                                                      command=self.start_build), "rocket", "on_accent", 20)
+        self.build_button.grid(row=18, column=0, sticky="ew", padx=(0, 6), pady=(8, 0))
+        self.build_button.bind("<Configure>", self.queue_build_gradient)
         ttk.Label(frame, text="Ctrl+Enter to build", style="Muted.TLabel"
-                  ).grid(row=18, column=1, sticky="e", pady=(10, 0))
+                  ).grid(row=18, column=1, sticky="e", pady=(8, 0))
+
+    def section_heading(self, frame, row, symbol, title, description) -> None:
+        heading = ttk.Frame(frame)
+        heading.grid(row=row, column=0, columnspan=2, sticky="w")
+        self.with_icon(ttk.Label(heading), symbol, "link", 25).pack(side="left", padx=(0, 9))
+        copy = ttk.Frame(heading)
+        copy.pack(side="left")
+        ttk.Label(copy, text=title, style="Heading.TLabel").pack(anchor="w")
+        caption = ttk.Label(copy, text=description, style="SectionHint.TLabel")
+        caption.pack(anchor="w")
+        self.section_captions.append(caption)
+
+    def with_icon(self, widget, name, tone="ink", size=18):
+        self.icon_widgets.append((widget, name, tone, size))
+        widget.configure(compound="left")
+        return widget
+
+    def icon_entry(self, frame, value, symbol, row, col, *, padx=0):
+        holder = ttk.Frame(frame)
+        holder.grid(row=row, column=col, sticky="ew", padx=padx)
+        entry = ttk.Entry(holder, textvariable=value, style="Icon.TEntry")
+        entry.pack(fill="x")
+        glyph = self.with_icon(tk.Label(holder, borderwidth=0, cursor="xterm"), symbol, "muted", 18)
+        glyph.place(x=9, rely=0.5, anchor="w")
+        glyph.bind("<Button-1>", lambda _event: entry.focus_set())
+        return entry
 
     def create_output_view(self, shell) -> None:
-        panel = ttk.Frame(shell, padding=(12, 11, 12, 12))
+        panel = ttk.Frame(shell, style="Glass.TFrame", padding=(14, 12, 14, 13))
         panel.grid(row=1, column=1, sticky="nsew")
         panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(2, weight=1)
+        panel.rowconfigure(1, weight=1)
         heading = ttk.Frame(panel)
-        heading.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 11))
+        self.with_icon(ttk.Label(heading), "terminal", "link", 26).pack(side="left", padx=(0, 7))
         ttk.Label(heading, text="Build output", style="Heading.TLabel").pack(side="left")
-        self.log_button = ttk.Button(heading, text="Open log file", command=self.open_visible_log)
-        self.log_button.pack(side="right")
-        self.log_button.state(["!disabled"] if self.last_log else ["disabled"])
-        toolbar = ttk.Frame(panel, style="Inset.TFrame", padding=(8, 4, 4, 4))
-        toolbar.grid(row=1, column=0, sticky="ew")
-        ttk.Label(toolbar, textvariable=self.log_title, style="OutputStatus.TLabel").pack(side="left")
-        self.live_button = ttk.Button(toolbar, text="Return to live", command=self.show_live_log)
-        self.copy_button = ttk.Button(toolbar, text="Copy", command=self.copy_log)
+        self.copy_button = self.with_icon(ttk.Button(heading, text="Copy", command=self.copy_log), "copy", "ink", 16)
         self.copy_button.pack(side="right")
-        console = ttk.Frame(panel)
-        console.grid(row=2, column=0, sticky="nsew")
-        self.log_text = tk.Text(console, wrap="word", font=(self.families[2], 9), padx=10, pady=10,
+        self.log_button = self.with_icon(ttk.Button(heading, text="Open log file", command=self.open_visible_log),
+                                         "file", "ink", 16)
+        self.log_button.pack(side="right", padx=(5, 6))
+        self.log_button.state(["!disabled"] if self.last_log else ["disabled"])
+
+        well = ttk.Frame(panel, style="Inset.TFrame", padding=(7, 5, 7, 7))
+        well.grid(row=1, column=0, sticky="nsew")
+        toolbar = ttk.Frame(well, style="Inset.TFrame", padding=(4, 1, 4, 4))
+        toolbar.pack(fill="x")
+        self.with_icon(ttk.Label(toolbar, textvariable=self.log_title, style="OutputStatus.TLabel"),
+                       "terminal", "success", 16).pack(side="left")
+        self.live_button = ttk.Button(toolbar, text="Return to live", command=self.show_live_log)
+        console = ttk.Frame(well, style="Console.TFrame", padding=(4, 3, 4, 4))
+        console.pack(fill="both", expand=True)
+        self.log_text = tk.Text(console, wrap="word", font=(self.families[2], 10), padx=9, pady=9,
                                 width=28, height=8, borderwidth=0, highlightthickness=1, state="disabled")
-        scroll = ttk.Scrollbar(console, orient="vertical", command=self.log_text.yview)
+        scroll = ttk.Scrollbar(console, orient="vertical", style="Vertical.TScrollbar", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.log_text.pack(side="left", fill="both", expand=True)
         ttk.Label(panel, textvariable=self.log_hint, style="Muted.TLabel", wraplength=285
-                  ).grid(row=3, column=0, sticky="w", pady=(5, 7))
+                  ).grid(row=2, column=0, sticky="w", pady=(8, 10))
 
-        result = ttk.Frame(panel, padding=(10, 9), style="Inset.TFrame")
-        result.grid(row=4, column=0, sticky="ew")
-        result.columnconfigure(0, weight=1)
-        ttk.Label(result, textvariable=self.status, style="OutputStatus.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(result, textvariable=self.detail, style="OutputDetail.TLabel", wraplength=240
-                  ).grid(row=1, column=0, sticky="w", pady=(3, 0))
-        self.output_button = ttk.Button(result, text="Open output", command=lambda: self.open_result(self.last_output))
-        self.output_button.grid(row=0, column=1, rowspan=2, padx=(6, 0), sticky="e")
+        result = ttk.Frame(panel, padding=(10, 8), style="Inset.TFrame")
+        result.grid(row=3, column=0, sticky="ew")
+        result.columnconfigure(1, weight=1)
+        self.with_icon(ttk.Label(result, style="OutputStatus.TLabel"), "package", "success", 25
+                       ).grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 8))
+        ttk.Label(result, textvariable=self.status, style="OutputStatus.TLabel").grid(row=0, column=1, sticky="w")
+        ttk.Label(result, textvariable=self.detail, style="OutputDetail.TLabel", wraplength=230
+                  ).grid(row=1, column=1, sticky="w", pady=(2, 0))
+        self.output_button = self.with_icon(ttk.Button(result, text="Open output",
+                                                       command=lambda: self.open_result(self.last_output)),
+                                             "external", "ink", 17)
+        self.output_button.grid(row=0, column=2, rowspan=2, padx=(6, 0), sticky="e")
         self.output_button.state(["disabled"])
         self.progress = ttk.Progressbar(result, mode="indeterminate")
         self.append_log("Waiting for a build or tool setup.\n")
+
+    def create_settings_view(self, frame) -> None:
+        frame.columnconfigure(0, weight=1)
+        ttk.Label(frame, text="Appearance", style="Heading.TLabel").grid(row=0, column=0, sticky="w")
+        choices = ttk.Frame(frame)
+        choices.grid(row=1, column=0, sticky="w", pady=(7, 14))
+        for theme, glyph in (("light", "sun"), ("dark", "moon")):
+            self.with_icon(ttk.Button(choices, text=theme.capitalize(),
+                                     command=lambda selected=theme: self.set_theme(selected)),
+                           glyph, "ink", 16).pack(side="left", padx=(0, 7))
+        ttk.Separator(frame).grid(row=2, column=0, sticky="ew", pady=(2, 10))
+        ttk.Label(frame, text="Build defaults", style="Heading.TLabel").grid(row=3, column=0, sticky="w")
+        self.default_memory = tk.BooleanVar(value=self.advanced["low-memory"])
+        ttk.Checkbutton(frame, text="Use low-memory builds by default", variable=self.default_memory,
+                        command=self.save_memory_setting).grid(row=4, column=0, sticky="w", pady=(8, 4))
+        ttk.Label(frame, text="Uses a 1 GiB Gradle heap and one worker.", style="Muted.TLabel"
+                  ).grid(row=5, column=0, sticky="w")
+
+    def save_memory_setting(self) -> None:
+        self.advanced["low-memory"] = enabled = self.default_memory.get()
+        self.preferences["low_memory"] = "on" if enabled else "off"
+        self.persist_preferences()
+
+    def open_portfolio(self) -> None:
+        webbrowser.open(PORTFOLIO_URL)
 
     def create_history_view(self, frame) -> None:
         frame.columnconfigure(0, weight=1)
@@ -382,7 +499,7 @@ class BuilderWindow:
             self.history.heading(column, text=label, anchor="w")
             self.history.column(column, width=width, minwidth=66, stretch=True)
         self.history.grid(row=0, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(table, command=self.history.yview)
+        scroll = ttk.Scrollbar(table, style="Vertical.TScrollbar", command=self.history.yview)
         scroll.grid(row=0, column=1, sticky="ns")
         self.history.configure(yscrollcommand=scroll.set)
         self.history.bind("<<TreeviewSelect>>", self.preview_history)
@@ -400,13 +517,16 @@ class BuilderWindow:
         previous = self.page
         self.page = name
         titles = {
-            "Project": ("Build an Android app", "Package a website folder or HTML file into an APK."),
+            "Project": ("Build an ", "Package a website folder or HTML file into an APK."),
             "Build tools": ("Android build tools", "Install or select the SDK and JDK used by the converter."),
             "Build history": ("Build history", "Review APK builds, project exports, and SDK setup runs."),
+            "Settings": ("Settings", "Choose how the workspace looks and builds."),
         }
         title, subtitle = titles[name]
         self.page_title.configure(text=title)
+        self.title_accent.configure(text="Android App" if name == "Project" else "")
         self.page_subtitle.configure(text=subtitle)
+        self.update_hero()
         for page, frame in self.pages.items():
             if page == name:
                 frame.grid()
@@ -417,32 +537,101 @@ class BuilderWindow:
             self.refresh_history()
         elif previous == "Build history" and self.preview_path is not None:
             self.show_live_log()
+        if name == "Project":
+            self.queue_build_gradient()
+
+    def update_hero(self, event=None) -> None:
+        if event is not None and event.widget not in (self.root, self.header):
+            return
+        compact = 1 < self.root.winfo_height() < 740
+        visible = (not compact and self.hero_photo is not None and self.page == "Project"
+                   and self.header.winfo_width() >= 890)
+        if visible:
+            if not self.hero_widget.winfo_manager():
+                self.hero_widget.grid(row=0, column=1, pady=(0, 2))
+        elif self.hero_widget.winfo_manager():
+            self.hero_widget.grid_remove()
+        for caption in self.section_captions:
+            if compact and caption.winfo_manager():
+                caption.pack_forget()
+            elif not compact and not caption.winfo_manager():
+                caption.pack(anchor="w")
+
+    def draw_wave(self, _event=None) -> None:
+        wave = self.wave
+        wave.delete("all")
+        wave.configure(bg=self.colors["rail"])
+        width, height = wave.winfo_width(), wave.winfo_height()
+        if width < 20 or height < 80:
+            return
+        for index, color in enumerate(self.colors["wave"]):
+            y = height * 0.75 - index * 6
+            wave.create_polygon(-36, y - 16, width * 0.18, y + 15, width / 2, y - 5,
+                                width * 0.78, y - 62, width + 23, y - 86, width + 23, y - 53,
+                                width * 0.76, y - 25, width * 0.42, y + 28,
+                                width * 0.13, y + 41, -36, y + 22,
+                                smooth=True, splinesteps=22, fill=color, outline="")
 
     def apply_theme(self) -> None:
         c = self.colors = apply_styles(self.root, self.theme, self.families)
         self.root.configure(bg=c["canvas"])
         self.mark.configure(background=c["rail"])
         self.mark.delete("all")
-        self.mark.create_polygon(9, 2, 28, 2, 36, 10, 36, 28, 28, 36, 9, 36, 2, 28, 2, 10,
-                                 fill=c["accent"], outline=c["accent"])
-        self.mark.create_line(17, 13, 10, 19, 17, 25, fill=c["on_accent"], width=2)
-        self.mark.create_line(22, 13, 29, 19, 22, 25, fill=c["on_accent"], width=2)
+        self.mark.create_polygon(9, 3, 30, 3, 39, 12, 39, 29, 30, 38, 9, 38, 2, 29, 2, 12,
+                                 fill=c["primary_end"], outline=c["nav_edge"])
+        self.mark.create_line(17, 14, 11, 20, 17, 26, fill=c["on_accent"], width=2)
+        self.mark.create_line(24, 14, 30, 20, 24, 26, fill=c["on_accent"], width=2)
         self.log_text.configure(bg=c["console"], fg=c["ink"], selectbackground=c["selected"],
                                 selectforeground=c["ink"], highlightbackground=c["line"],
                                 highlightcolor=c["accent"])
         self.log_text.tag_configure("error", foreground=c["error"])
         self.log_text.tag_configure("success", foreground=c["success"])
-        self.theme_button.configure(text="Light theme" if self.theme == "dark" else "Dark theme")
+        for widget, symbol, tone, size in self.icon_widgets:
+            key = symbol, c[tone], size
+            if key not in self.icon_cache:
+                self.icon_cache[key] = icon(self.root, *key)
+            widget.configure(image=self.icon_cache[key])
+            if isinstance(widget, tk.Label):
+                widget.configure(bg=c["field"])
+        for theme, button in self.theme_buttons.items():
+            button.configure(style="Selected.Segment.TButton" if self.theme == theme else "Segment.TButton")
+        self.draw_wave()
+        self.queue_build_gradient()
+        self.root.after_idle(self.color_title_bar, self.root)
         self.refresh_tools()
 
+    def color_title_bar(self, window) -> None:
+        if sys.platform == "win32" and window.winfo_exists() and window.winfo_ismapped():
+            from ctypes import byref, c_int, c_void_p, sizeof, windll
+            enabled = c_int(int(self.theme == "dark"))
+            handle = c_void_p(int(window.frame(), 0))
+            windll.dwmapi.DwmSetWindowAttribute(handle, 20, byref(enabled), sizeof(enabled))
+
+    def queue_build_gradient(self, _event=None) -> None:
+        if self.gradient_update is not None:
+            self.root.after_cancel(self.gradient_update)
+        self.gradient_update = self.root.after(75, self.update_build_gradient)
+
+    def update_build_gradient(self) -> None:
+        self.gradient_update = None
+        if self.build_button.winfo_ismapped():
+            apply_build_gradient(self.build_button, self.theme)
+
+    def set_theme(self, mode: str) -> None:
+        if mode != self.theme:
+            self.theme = mode
+            self.preferences["theme"] = mode
+            self.apply_theme()
+            self.persist_preferences()
+
     def toggle_theme(self) -> None:
-        self.theme = "light" if self.theme == "dark" else "dark"
-        self.preferences["theme"] = self.theme
-        self.apply_theme()
+        self.set_theme("light" if self.theme == "dark" else "dark")
+
+    def persist_preferences(self) -> None:
         try:
             save_preferences(self.preferences)
         except OSError as error:
-            self.append_log(f"[ERROR] Could not save appearance: {error}\n")
+            self.append_log(f"[ERROR] Could not save preferences: {error}\n")
 
     def launch_project(self, _event=None) -> str:
         self.show_page("Project")
@@ -538,12 +727,9 @@ class BuilderWindow:
             self.root.clipboard_append(output)
             self.log_hint.set("Copied output to the clipboard.")
 
-    def field(self, frame, row, label, key, col=0, span=1) -> None:
-        padding = (0, 5) if col == 0 and span == 1 else 0
-        ttk.Label(frame, text=label).grid(row=row, column=col, columnspan=span, sticky="w", pady=(7, 2))
-        ttk.Entry(frame, textvariable=self.fields[key]).grid(
-            row=row + 1, column=col, columnspan=span, sticky="ew", padx=padding
-        )
+    def field(self, frame, row, label, key, col=0, glyph="file") -> None:
+        ttk.Label(frame, text=label).grid(row=row, column=col, sticky="w", pady=(5, 2))
+        self.icon_entry(frame, self.fields[key], glyph, row + 1, col, padx=(0, 6) if col == 0 else 0)
 
     def use_source(self, name: str) -> None:
         path = Path(name)
@@ -597,6 +783,7 @@ class BuilderWindow:
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         window.minsize(520, 150)
+        window.after_idle(self.color_title_bar, window)
         return window, frame
 
     def advanced_dialog(self) -> None:
@@ -640,17 +827,20 @@ class BuilderWindow:
 
     def refresh_tools(self):
         tools = detect_tools(self.preferences)
-        c = self.colors
         if self.installing:
             self.tool_status.set("Installing Android tools")
-            colors = (c["surface"], c["ink"])
+            style = "Working.Badge.TLabel"
         elif tools.ready:
             self.tool_status.set("Android tools ready")
-            colors = (c["success_bg"], c["success"])
+            style = "Ready.Badge.TLabel"
         else:
             self.tool_status.set("Android tools need setup")
-            colors = (c["warning_bg"], c["warning"])
-        self.tool_badge.configure(bg=colors[0], fg=colors[1])
+            style = "Missing.Badge.TLabel"
+        self.tool_badge.configure(style=style, image=self.tool_badge.cget("image") if tools.ready else "")
+        if tools.ready:
+            ready_icon = "check", self.colors["success"], 16
+            if ready_icon in self.icon_cache:
+                self.tool_badge.configure(image=self.icon_cache[ready_icon])
         self.detected_tools.set("JDK and SDK detected" if tools.ready else
                                 "JDK detected. Android SDK needed." if tools.java else
                                 "SDK detected. JDK needed." if tools.sdk else "JDK and SDK needed.")
@@ -856,7 +1046,7 @@ class BuilderWindow:
         self.save_tools_button.state(["disabled"])
         self.live_log.clear()
         self.show_live_log()
-        self.progress.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.progress.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         self.progress.start(14)
 
     def end_work_in_progress(self, log_file) -> None:

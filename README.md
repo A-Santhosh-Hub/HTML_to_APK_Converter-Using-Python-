@@ -1,6 +1,6 @@
 # HTML to APK Builder
 
-Developed By SanStudio
+Developed By [SanStudio](https://a-santhosh-hub.github.io/in/)
 
 Turn a static website or a single HTML file into an installable Android debug APK. The builder packages your pages, styles, scripts, images, and other web assets in an Android WebView.
 
@@ -10,7 +10,7 @@ Turn a static website or a single HTML file into an installable Android debug AP
 2. Choose a built website folder or a single HTML file. Review the app name, package ID, version, and output location.
 3. Click **Build APK** or press Ctrl+Enter and follow the live output in **Build output**. When the APK is ready, click **Open output** to find it. **Open log file** opens the complete log, including Gradle output and errors.
 
-Use the sidebar to switch between **Project**, **Build tools**, and **Build history**. Select a previous run to read its log inside the app, copy the visible output, or open the full log file. The sidebar also switches between dark and light themes and remembers your choice.
+Use the sidebar to switch between **Project**, **Build tools**, **Build history**, and **Settings**. Select a previous run to read its log inside the app, copy the visible output, or open the full log file. The sidebar switches between dark and light themes and remembers your choice. Click SanStudio in the sidebar to open the developer portfolio.
 
 **Build tools** lets you choose the JDK and Android SDK locations if automatic detection needs help. **Advanced options** includes the start page, icon, orientation, offline mode, device permissions, and single-page app routing. To generate an Android Studio project, select it under **Build type**.
 
