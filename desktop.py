@@ -302,17 +302,6 @@ class BuilderWindow:
         self.page_subtitle = ttk.Label(headline, style="Subtitle.TLabel")
         self.page_subtitle.pack(anchor="w", pady=(1, 0))
         self.hero_widget = ttk.Label(header, style="Subtitle.TLabel", takefocus=False)
-        try:
-            original = tk.PhotoImage(master=self.root, file=str(BASE_DIR / "desktop_assets" / "android-hero.png"))
-        except tk.TclError:
-            pass
-        else:
-            top, bottom = original.height() // 6, original.height() * 8 // 9
-            factor = max(1, round((bottom - top) / 140))
-            self.hero_photo = tk.PhotoImage(master=self.root)
-            self.hero_photo.tk.call(str(self.hero_photo), "copy", str(original), "-from",
-                                    0, top, original.width(), bottom, "-subsample", factor, factor)
-            self.hero_widget.configure(image=self.hero_photo)
         self.tool_badge = ttk.Label(header, textvariable=self.tool_status, style="Ready.Badge.TLabel")
         self.with_icon(self.tool_badge, "check", "success", 16)
         self.tool_badge.grid(row=0, column=2, sticky="e", padx=(8, 0))

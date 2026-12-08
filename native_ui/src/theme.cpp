@@ -120,6 +120,9 @@ Palette MakePalette(ThemeMode mode) {
 }
 
 ThemeResources::~ThemeResources() {
+    for (auto*& g : waveGeometries_) SafeRelease(g);
+    for (auto*& g : iconGeometries_) SafeRelease(g);
+    SafeRelease(iconStrokeStyle_);
     SafeRelease(bodyFont_);
     SafeRelease(bodyBoldFont_);
     SafeRelease(bodySmallFont_);
@@ -143,8 +146,9 @@ bool ThemeResources::Initialize() {
     }
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&wicFactory_)))) {
-        wicFactory_ = nullptr; // Hero image is optional if WIC fails.
+        wicFactory_ = nullptr; // Image previews are optional if WIC fails.
     }
+    CreateIconResources();
     return CreateFonts();
 }
 
@@ -300,122 +304,86 @@ void ThemeResources::DrawRoundedBox(ID2D1RenderTarget* rt, const D2D1_RECT_F& re
     }
 }
 
+bool ThemeResources::CreateIconResources() {
+    if (!d2dFactory_) return false;
+    D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+    d2dFactory_->CreateStrokeStyle(props, nullptr, 0, &iconStrokeStyle_);
+
+    auto build = [&](IconId id, std::initializer_list<std::initializer_list<float>> polylines) {
+        size_t idx = static_cast<size_t>(id);
+        if (idx >= _countof(iconGeometries_)) return;
+        ID2D1PathGeometry* path = nullptr;
+        ID2D1GeometrySink* sink = nullptr;
+        if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&path)) && SUCCEEDED(path->Open(&sink))) {
+            for (const auto& coords : polylines) {
+                AddPolyline(sink, coords.begin(), coords.size() / 2, 0.0f, 0.0f, 1.0f);
+            }
+            sink->Close();
+            sink->Release();
+            iconGeometries_[idx] = path;
+        } else {
+            SafeRelease(path);
+        }
+    };
+
+    build(IconId::Folder, {{3, 7, 10, 7, 12, 10, 21, 10, 21, 20, 3, 20, 3, 7}});
+    build(IconId::Tools, {{14, 3, 11, 6, 12, 10, 5, 17, 5, 20, 8, 20, 15, 13, 19, 13, 21, 10, 17, 10, 14, 7, 14, 3}});
+    build(IconId::Clock, {{12, 3, 17, 4, 20, 8, 21, 12, 20, 16, 17, 20, 12, 21, 7, 20, 4, 16, 3, 12, 4, 8, 7, 4, 12, 3},
+                          {12, 7, 12, 12, 16, 14}});
+    build(IconId::Settings, {{12, 3, 15, 5, 18, 5, 19, 8, 21, 10, 21, 14, 19, 16, 18, 19, 15, 19, 12, 21, 9, 19,
+                              6, 19, 5, 16, 3, 14, 3, 10, 5, 8, 6, 5, 9, 5, 12, 3},
+                             {12, 9, 15, 12, 12, 15, 9, 12, 12, 9}});
+    build(IconId::Link, {{13, 6, 16, 3, 19, 3, 21, 5, 21, 8, 15, 14, 12, 14},
+                         {11, 18, 8, 21, 5, 21, 3, 19, 3, 16, 9, 10, 12, 10},
+                         {8, 16, 16, 8}});
+    build(IconId::Layers, {{3, 8, 12, 3, 21, 8, 12, 13, 3, 8},
+                           {3, 13, 12, 18, 21, 13},
+                           {3, 17, 12, 22, 21, 17}});
+    build(IconId::Package, {{12, 3, 21, 8, 21, 17, 12, 22, 3, 17, 3, 8, 12, 3},
+                            {3, 8, 12, 13, 21, 8},
+                            {12, 13, 12, 22},
+                            {7, 6, 16, 11}});
+    build(IconId::Terminal, {{3, 4, 21, 4, 21, 20, 3, 20, 3, 4},
+                             {7, 8, 11, 12, 7, 16},
+                             {14, 16, 18, 16}});
+    build(IconId::Code, {{9, 6, 3, 12, 9, 18}, {15, 6, 21, 12, 15, 18}});
+    build(IconId::File, {{6, 3, 14, 3, 19, 8, 19, 21, 6, 21, 6, 3}, {14, 3, 14, 8, 19, 8}});
+    build(IconId::Copy, {{9, 7, 20, 7, 20, 21, 9, 21, 9, 7}, {16, 3, 4, 3, 4, 17, 7, 17}});
+    build(IconId::External, {{11, 4, 5, 4, 5, 20, 20, 20, 20, 13}, {14, 4, 20, 4, 20, 10}, {20, 4, 11, 13}});
+    build(IconId::Sun, {{12, 7, 15, 8, 17, 12, 15, 16, 12, 17, 9, 16, 7, 12, 9, 8, 12, 7},
+                        {12, 2, 12, 4}, {12, 20, 12, 22}, {2, 12, 4, 12}, {20, 12, 22, 12},
+                        {5, 5, 6, 6}, {18, 18, 19, 19}, {5, 19, 6, 18}, {18, 6, 19, 5}});
+    build(IconId::Moon, {{19, 15, 15, 16, 11, 14, 8, 10, 9, 5, 6, 6, 3, 10, 3, 15, 6, 19, 11, 21, 16, 19, 19, 15}});
+    build(IconId::Check, {{4, 12, 9, 17, 20, 6}});
+    build(IconId::Rocket, {{8, 16, 7, 12, 14, 5, 20, 4, 19, 10, 12, 17, 8, 16},
+                           {7, 12, 4, 13, 3, 17, 7, 16},
+                           {12, 17, 11, 21, 15, 20, 17, 14},
+                           {7, 18, 4, 21}, {15, 8, 16, 9}});
+    build(IconId::ChevronDown, {{6, 9, 12, 15, 18, 9}});
+    return true;
+}
+
 void ThemeResources::DrawIcon(ID2D1RenderTarget* rt, IconId id, const D2D1_RECT_F& box,
                               D2D1_COLOR_F color, float strokeWidth) const {
-    if (!d2dFactory_ || !rt) return;
-    ID2D1PathGeometry* path = nullptr;
-    ID2D1GeometrySink* sink = nullptr;
-    if (FAILED(d2dFactory_->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) {
-        SafeRelease(path);
-        return;
-    }
+    if (!rt) return;
+    size_t idx = static_cast<size_t>(id);
+    if (idx >= _countof(iconGeometries_) || !iconGeometries_[idx]) return;
 
     float size = std::min(box.right - box.left, box.bottom - box.top);
     float ox = box.left + ((box.right - box.left) - size) * 0.5f;
     float oy = box.top + ((box.bottom - box.top) - size) * 0.5f;
-    float scale = size / 24.0f;
-
-    auto line = [&](std::initializer_list<float> coords) {
-        AddPolyline(sink, coords.begin(), coords.size() / 2, ox, oy, scale);
-    };
-
-    switch (id) {
-        case IconId::Folder:
-            line({3, 7, 10, 7, 12, 10, 21, 10, 21, 20, 3, 20, 3, 7});
-            break;
-        case IconId::Tools:
-            line({14, 3, 11, 6, 12, 10, 5, 17, 5, 20, 8, 20, 15, 13, 19, 13, 21, 10, 17, 10, 14, 7, 14, 3});
-            break;
-        case IconId::Clock:
-            line({12, 3, 17, 4, 20, 8, 21, 12, 20, 16, 17, 20, 12, 21, 7, 20, 4, 16, 3, 12, 4, 8, 7, 4, 12, 3});
-            line({12, 7, 12, 12, 16, 14});
-            break;
-        case IconId::Settings:
-            line({12, 3, 15, 5, 18, 5, 19, 8, 21, 10, 21, 14, 19, 16, 18, 19, 15, 19, 12, 21, 9, 19,
-                  6, 19, 5, 16, 3, 14, 3, 10, 5, 8, 6, 5, 9, 5, 12, 3});
-            line({12, 9, 15, 12, 12, 15, 9, 12, 12, 9});
-            break;
-        case IconId::Link:
-            line({13, 6, 16, 3, 19, 3, 21, 5, 21, 8, 15, 14, 12, 14});
-            line({11, 18, 8, 21, 5, 21, 3, 19, 3, 16, 9, 10, 12, 10});
-            line({8, 16, 16, 8});
-            break;
-        case IconId::Layers:
-            line({3, 8, 12, 3, 21, 8, 12, 13, 3, 8});
-            line({3, 13, 12, 18, 21, 13});
-            line({3, 17, 12, 22, 21, 17});
-            break;
-        case IconId::Package:
-            line({12, 3, 21, 8, 21, 17, 12, 22, 3, 17, 3, 8, 12, 3});
-            line({3, 8, 12, 13, 21, 8});
-            line({12, 13, 12, 22});
-            line({7, 6, 16, 11});
-            break;
-        case IconId::Terminal:
-            line({3, 4, 21, 4, 21, 20, 3, 20, 3, 4});
-            line({7, 8, 11, 12, 7, 16});
-            line({14, 16, 18, 16});
-            break;
-        case IconId::Code:
-            line({9, 6, 3, 12, 9, 18});
-            line({15, 6, 21, 12, 15, 18});
-            break;
-        case IconId::File:
-            line({6, 3, 14, 3, 19, 8, 19, 21, 6, 21, 6, 3});
-            line({14, 3, 14, 8, 19, 8});
-            break;
-        case IconId::Copy:
-            line({9, 7, 20, 7, 20, 21, 9, 21, 9, 7});
-            line({16, 3, 4, 3, 4, 17, 7, 17});
-            break;
-        case IconId::External:
-            line({11, 4, 5, 4, 5, 20, 20, 20, 20, 13});
-            line({14, 4, 20, 4, 20, 10});
-            line({20, 4, 11, 13});
-            break;
-        case IconId::Sun:
-            line({12, 7, 15, 8, 17, 12, 15, 16, 12, 17, 9, 16, 7, 12, 9, 8, 12, 7});
-            line({12, 2, 12, 4});
-            line({12, 20, 12, 22});
-            line({2, 12, 4, 12});
-            line({20, 12, 22, 12});
-            line({5, 5, 6, 6});
-            line({18, 18, 19, 19});
-            line({5, 19, 6, 18});
-            line({18, 6, 19, 5});
-            break;
-        case IconId::Moon:
-            line({19, 15, 15, 16, 11, 14, 8, 10, 9, 5, 6, 6, 3, 10, 3, 15, 6, 19, 11, 21, 16, 19, 19, 15});
-            break;
-        case IconId::Check:
-            line({4, 12, 9, 17, 20, 6});
-            break;
-        case IconId::Rocket:
-            line({8, 16, 7, 12, 14, 5, 20, 4, 19, 10, 12, 17, 8, 16});
-            line({7, 12, 4, 13, 3, 17, 7, 16});
-            line({12, 17, 11, 21, 15, 20, 17, 14});
-            line({7, 18, 4, 21});
-            line({15, 8, 16, 9});
-            break;
-        case IconId::ChevronDown:
-            line({6, 9, 12, 15, 18, 9});
-            break;
-    }
-
-    sink->Close();
-    sink->Release();
+    float scale = std::max(0.05f, size / 24.0f);
 
     ID2D1SolidColorBrush* brush = nullptr;
-    ID2D1StrokeStyle* strokeStyle = nullptr;
-    D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
-        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
-    d2dFactory_->CreateStrokeStyle(props, nullptr, 0, &strokeStyle);
     if (SUCCEEDED(rt->CreateSolidColorBrush(color, &brush))) {
-        rt->DrawGeometry(path, brush, strokeWidth, strokeStyle);
+        D2D1_MATRIX_3X2_F prev{};
+        rt->GetTransform(&prev);
+        rt->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(ox, oy));
+        rt->DrawGeometry(iconGeometries_[idx], brush, strokeWidth / scale, iconStrokeStyle_);
+        rt->SetTransform(prev);
         brush->Release();
     }
-    SafeRelease(strokeStyle);
-    path->Release();
 }
 
 void ThemeResources::DrawTextLine(ID2D1RenderTarget* rt, const std::wstring& text, IDWriteTextFormat* fmt,
@@ -650,33 +618,47 @@ void ThemeResources::DrawWaveBackground(ID2D1RenderTarget* rt, const D2D1_RECT_F
     float height = rect.bottom - rect.top;
     if (width < 20.0f || height < 80.0f || !d2dFactory_) return;
 
-    rt->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    for (int i = 0; i < 5; ++i) {
-        float y = rect.top + height * 0.75f - i * 6.0f;
-        ID2D1PathGeometry* wave = nullptr;
-        ID2D1GeometrySink* sink = nullptr;
-        if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&wave)) && SUCCEEDED(wave->Open(&sink))) {
-            auto pt = [&](float fx, float dy) {
-                return D2D1::Point2F(rect.left + fx, y + dy);
-            };
-            sink->BeginFigure(pt(-36.0f, -16.0f), D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddBezier(D2D1::BezierSegment(pt(width * 0.12f, 18.0f), pt(width * 0.35f, -2.0f), pt(width * 0.50f, -5.0f)));
-            sink->AddBezier(D2D1::BezierSegment(pt(width * 0.68f, -20.0f), pt(width * 0.85f, -68.0f), pt(width + 23.0f, -86.0f)));
-            sink->AddLine(pt(width + 23.0f, -53.0f));
-            sink->AddBezier(D2D1::BezierSegment(pt(width * 0.82f, -32.0f), pt(width * 0.56f, 22.0f), pt(width * 0.42f, 28.0f)));
-            sink->AddBezier(D2D1::BezierSegment(pt(width * 0.24f, 40.0f), pt(width * 0.05f, 36.0f), pt(-36.0f, 22.0f)));
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink->Close();
-            sink->Release();
-
-            ID2D1SolidColorBrush* brush = nullptr;
-            if (SUCCEEDED(rt->CreateSolidColorBrush(palette_.wave[i], &brush))) {
-                rt->FillGeometry(wave, brush);
-                brush->Release();
+    if (cachedWaveW_ != width || cachedWaveH_ != height) {
+        for (int i = 0; i < 5; ++i) {
+            SafeRelease(waveGeometries_[i]);
+            float y = height * 0.75f - i * 6.0f;
+            ID2D1PathGeometry* wave = nullptr;
+            ID2D1GeometrySink* sink = nullptr;
+            if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&wave)) && SUCCEEDED(wave->Open(&sink))) {
+                auto pt = [&](float fx, float dy) {
+                    return D2D1::Point2F(fx, y + dy);
+                };
+                sink->BeginFigure(pt(-36.0f, -16.0f), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddBezier(D2D1::BezierSegment(pt(width * 0.12f, 18.0f), pt(width * 0.35f, -2.0f), pt(width * 0.50f, -5.0f)));
+                sink->AddBezier(D2D1::BezierSegment(pt(width * 0.68f, -20.0f), pt(width * 0.85f, -68.0f), pt(width + 23.0f, -86.0f)));
+                sink->AddLine(pt(width + 23.0f, -53.0f));
+                sink->AddBezier(D2D1::BezierSegment(pt(width * 0.82f, -32.0f), pt(width * 0.56f, 22.0f), pt(width * 0.42f, 28.0f)));
+                sink->AddBezier(D2D1::BezierSegment(pt(width * 0.24f, 40.0f), pt(width * 0.05f, 36.0f), pt(-36.0f, 22.0f)));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                sink->Release();
+                waveGeometries_[i] = wave;
+            } else {
+                SafeRelease(wave);
             }
-            wave->Release();
+        }
+        cachedWaveW_ = width;
+        cachedWaveH_ = height;
+    }
+
+    rt->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    D2D1_MATRIX_3X2_F prev{};
+    rt->GetTransform(&prev);
+    rt->SetTransform(D2D1::Matrix3x2F::Translation(rect.left, rect.top));
+    for (int i = 0; i < 5; ++i) {
+        if (!waveGeometries_[i]) continue;
+        ID2D1SolidColorBrush* brush = nullptr;
+        if (SUCCEEDED(rt->CreateSolidColorBrush(palette_.wave[i], &brush))) {
+            rt->FillGeometry(waveGeometries_[i], brush);
+            brush->Release();
         }
     }
+    rt->SetTransform(prev);
     rt->PopAxisAlignedClip();
 }
 

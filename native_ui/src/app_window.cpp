@@ -83,72 +83,6 @@ HFONT CreateUiFont(const std::wstring& family, UINT dpi, int pt) {
                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, family.c_str());
 }
 
-struct HeroPixelBuffer {
-    UINT width = 0;
-    UINT height = 0;
-    std::vector<uint8_t> bgra;
-};
-
-HeroPixelBuffer* LoadHeroPixelsWic(const std::wstring& path, float maxHeightDip) {
-    if (!FileExists(path)) return nullptr;
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    IWICImagingFactory* wic = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
-        CoUninitialize();
-        return nullptr;
-    }
-
-    IWICBitmapDecoder* decoder = nullptr;
-    IWICBitmapFrameDecode* frame = nullptr;
-    IWICBitmapClipper* clipper = nullptr;
-    IWICBitmapScaler* scaler = nullptr;
-    IWICFormatConverter* conv = nullptr;
-    HeroPixelBuffer* result = nullptr;
-
-    if (SUCCEEDED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
-                                                 WICDecodeMetadataCacheOnLoad, &decoder)) &&
-        SUCCEEDED(decoder->GetFrame(0, &frame))) {
-        UINT w = 0, h = 0;
-        frame->GetSize(&w, &h);
-        if (w > 0 && h > 0) {
-            UINT top = h / 6;
-            UINT bottom = (h * 8) / 9;
-            UINT cropH = (bottom > top) ? (bottom - top) : h;
-            IWICBitmapSource* src = frame;
-            WICRect rect{0, static_cast<INT>(top), static_cast<INT>(w), static_cast<INT>(cropH)};
-            if (SUCCEEDED(wic->CreateBitmapClipper(&clipper)) && SUCCEEDED(clipper->Initialize(frame, &rect))) {
-                src = clipper;
-            }
-            UINT targetH = static_cast<UINT>(maxHeightDip);
-            UINT targetW = std::max<UINT>(1, (w * targetH) / std::max<UINT>(1, cropH));
-            if (SUCCEEDED(wic->CreateBitmapScaler(&scaler)) &&
-                SUCCEEDED(scaler->Initialize(src, targetW, targetH, WICBitmapInterpolationModeFant)) &&
-                SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
-                SUCCEEDED(conv->Initialize(scaler, GUID_WICPixelFormat32bppPBGRA,
-                                           WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
-                result = new HeroPixelBuffer();
-                result->width = targetW;
-                result->height = targetH;
-                result->bgra.resize(static_cast<size_t>(targetW) * targetH * 4);
-                if (FAILED(conv->CopyPixels(nullptr, targetW * 4, static_cast<UINT>(result->bgra.size()),
-                                            result->bgra.data()))) {
-                    delete result;
-                    result = nullptr;
-                }
-            }
-        }
-    }
-
-    if (conv) conv->Release();
-    if (scaler) scaler->Release();
-    if (clipper) clipper->Release();
-    if (frame) frame->Release();
-    if (decoder) decoder->Release();
-    wic->Release();
-    CoUninitialize();
-    return result;
-}
-
 bool ContainsCi(const std::wstring& hay, const wchar_t* needle) {
     return hay.find(needle) != std::wstring::npos;
 }
@@ -160,7 +94,6 @@ BuilderWindow::~BuilderWindow() {
         CloseHandle(licenseSession_.responseEvent);
         licenseSession_.responseEvent = nullptr;
     }
-    if (heroBitmap_) { heroBitmap_->Release(); heroBitmap_ = nullptr; }
     if (brandBitmap_) { brandBitmap_->Release(); brandBitmap_ = nullptr; }
     if (iconPreviewBitmap_) { iconPreviewBitmap_->Release(); iconPreviewBitmap_ = nullptr; }
     backbuffer_.Reset();
@@ -224,8 +157,7 @@ bool BuilderWindow::Create(HINSTANCE hInstance, int nCmdShow) {
     Layout();
     ShowWindow(hwnd_, nCmdShow);
     UpdateWindow(hwnd_);
-    StartAsyncHeroLoad();
-    SetTimer(hwnd_, kTimerOfferSetup, 350, nullptr);
+    SetTimer(hwnd_, kTimerOfferSetup, 10, nullptr);
     return true;
 }
 
@@ -248,7 +180,8 @@ void BuilderWindow::InitState() {
 
     auto itLow = preferences_.find(L"low_memory");
     advanced_.lowMemory = (itLow == preferences_.end()) ? true : (itLow->second == L"on");
-    lastLog_ = FindLatestDesktopLog(logDir_);
+    toolBadgeText_ = L"Checking tools...";
+    detectedToolsText_ = L"Checking JDK and SDK...";
     licenseSession_.responseEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 }
 
@@ -281,7 +214,6 @@ void BuilderWindow::CreateChildControls() {
 
     UpdateEditFontsAndColors();
     UseSource(inputDir_);
-    RefreshTools();
     AppendLiveLog(L"Waiting for a build or tool setup.\n");
     UpdateChildVisibility();
 }
@@ -346,19 +278,6 @@ void BuilderWindow::UpdateChildVisibility() {
     show(editManaged_, isTools);
 }
 
-void BuilderWindow::StartAsyncHeroLoad() {
-    std::wstring heroPath = JoinPath(baseDir_, L"desktop_assets\\android-hero.png");
-    HWND target = hwnd_;
-    std::thread([target, heroPath]() {
-        HeroPixelBuffer* buf = LoadHeroPixelsWic(heroPath, 138.0f);
-        if (buf) {
-            if (!PostMessageW(target, WM_APP_HERO_READY, 0, reinterpret_cast<LPARAM>(buf))) {
-                delete buf;
-            }
-        }
-    }).detach();
-}
-
 void BuilderWindow::Layout() {
     if (!hwnd_) return;
     RECT rc{};
@@ -386,10 +305,9 @@ void BuilderWindow::Layout() {
     float sx = railW + 20.0f;
     float sw = w - sx - 20.0f;
     bool compact = (h < 740.0f);
-    float headerH = compact ? 74.0f : ((page_ == NavPage::Project && w >= 890.0f) ? 108.0f : 78.0f);
+    float headerH = compact ? 74.0f : 78.0f;
     rHeader_ = D2D1::RectF(sx, 14.0f, sx + sw, 14.0f + headerH);
     rBadge_ = D2D1::RectF(sx + sw - 212.0f, 24.0f, sx + sw, 56.0f);
-    rHero_ = D2D1::RectF(sx + sw - 386.0f, 4.0f, sx + sw - 224.0f, 14.0f + headerH);
 
     float topCards = rHeader_.bottom + 8.0f;
     float bottomCards = h - 18.0f;
@@ -749,19 +667,8 @@ void BuilderWindow::Paint(HDC targetDc) {
     theme_.DrawTextLine(rt_, subtitle, theme_.BodyFont(),
                         D2D1::RectF(titleX, titleY + 42.0f, rHeader_.right - 224.0f, titleY + 64.0f), c.muted.d2d);
 
-    float wDips = DipsX(rc.right);
     float hDips = DipsX(rc.bottom);
     bool compact = (hDips < 740.0f);
-    if (!compact && heroBitmap_ && page_ == NavPage::Project && wDips >= 890.0f) {
-        D2D1_SIZE_F bmpSize = heroBitmap_->GetSize();
-        float availH = rHero_.bottom - rHero_.top;
-        float scale = std::min(1.0f, availH / std::max(1.0f, bmpSize.height));
-        float drawW = bmpSize.width * scale;
-        float drawH = bmpSize.height * scale;
-        float dx = rHero_.left + ((rHero_.right - rHero_.left) - drawW) * 0.5f;
-        float dy = rHero_.top + ((rHero_.bottom - rHero_.top) - drawH) * 0.5f;
-        rt_->DrawBitmap(heroBitmap_, D2D1::RectF(dx, dy, dx + drawW, dy + drawH));
-    }
 
     D2D1_COLOR_F badgeBg = (installing_ || scanning_) ? c.surface.d2d : (detected_.Ready() ? c.successBg.d2d : c.warningBg.d2d);
     D2D1_COLOR_F badgeFg = (installing_ || scanning_) ? c.ink.d2d : (detected_.Ready() ? c.success.d2d : c.warning.d2d);
@@ -830,26 +737,30 @@ void BuilderWindow::Paint(HDC targetDc) {
         drawIconFieldBox(rVersionBox_, editVersion_, IconId::File);
         drawIconFieldBox(rCodeBox_, editCode_, IconId::Code);
 
-        // App icon live preview row
+        // App icon live preview row (reuse brandBitmap_ when using default icon)
         {
-            std::wstring desiredIcon = (!advanced_.icon.empty() && FileExists(advanced_.icon))
-                ? advanced_.icon : defaultIconPath_;
-            if (!desiredIcon.empty() && desiredIcon != iconPreviewLoadedPath_) {
-                if (iconPreviewBitmap_) { iconPreviewBitmap_->Release(); iconPreviewBitmap_ = nullptr; }
-                iconPreviewBitmap_ = theme_.LoadSquareBitmapFromFile(rt_, desiredIcon, 96);
-                iconPreviewLoadedPath_ = desiredIcon;
+            bool isCustom = (!advanced_.icon.empty() && FileExists(advanced_.icon));
+            ID2D1Bitmap* shownBmp = nullptr;
+            if (isCustom) {
+                if (advanced_.icon != iconPreviewLoadedPath_) {
+                    if (iconPreviewBitmap_) { iconPreviewBitmap_->Release(); iconPreviewBitmap_ = nullptr; }
+                    iconPreviewBitmap_ = theme_.LoadSquareBitmapFromFile(rt_, advanced_.icon, 96);
+                    iconPreviewLoadedPath_ = advanced_.icon;
+                }
+                shownBmp = iconPreviewBitmap_;
+            } else {
+                shownBmp = brandBitmap_;
             }
             theme_.DrawRoundedBox(rt_, rIconPreview_, 10.0f, c.field.d2d, c.line.d2d, 1.0f);
-            if (iconPreviewBitmap_) {
+            if (shownBmp) {
                 D2D1_RECT_F padIcon{
                     rIconPreview_.left + 3.0f, rIconPreview_.top + 3.0f,
                     rIconPreview_.right - 3.0f, rIconPreview_.bottom - 3.0f
                 };
-                rt_->DrawBitmap(iconPreviewBitmap_, padIcon);
+                rt_->DrawBitmap(shownBmp, padIcon);
             }
             float textLeft = rIconPreview_.right + 10.0f;
             float textRight = rChooseIconBtn_.left - 8.0f;
-            bool isCustom = !advanced_.icon.empty();
             theme_.DrawTextLine(rt_, L"App icon", theme_.BodyBoldFont(),
                                 D2D1::RectF(textLeft, rIconPreview_.top + 4.0f, textRight, rIconPreview_.top + 24.0f),
                                 c.ink.d2d);
@@ -2059,6 +1970,8 @@ LRESULT BuilderWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_TIMER:
             if (wParam == kTimerOfferSetup) {
                 KillTimer(hwnd_, kTimerOfferSetup);
+                if (lastLog_.empty()) lastLog_ = FindLatestDesktopLog(logDir_);
+                RefreshTools();
                 OfferSetup();
                 return 0;
             }
@@ -2124,31 +2037,6 @@ LRESULT BuilderWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             Layout();
             InvalidateRect(hwnd_, nullptr, FALSE);
-            return 0;
-        }
-
-        case WM_APP_HERO_READY: {
-            auto* buf = reinterpret_cast<HeroPixelBuffer*>(lParam);
-            if (buf) {
-                RECT rc{};
-                GetClientRect(hwnd_, &rc);
-                ID2D1DCRenderTarget* rt = backbuffer_.RenderTarget();
-                if (!rt) {
-                    rt = backbuffer_.Begin(theme_.D2DFactory(), std::max<int>(1, rc.right),
-                                           std::max<int>(1, rc.bottom), dpi_);
-                    if (rt) backbuffer_.EndAndBlit(nullptr);
-                    rt = backbuffer_.RenderTarget();
-                }
-                if (rt) {
-                    if (heroBitmap_) { heroBitmap_->Release(); heroBitmap_ = nullptr; }
-                    D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-                    rt->CreateBitmap(D2D1::SizeU(buf->width, buf->height), buf->bgra.data(), buf->width * 4,
-                                     props, &heroBitmap_);
-                    InvalidateRect(hwnd_, nullptr, FALSE);
-                }
-                delete buf;
-            }
             return 0;
         }
 

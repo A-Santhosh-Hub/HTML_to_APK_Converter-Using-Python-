@@ -42,7 +42,6 @@ private:
     void UpdateChildVisibility();
     void Layout();
     void Paint(HDC targetDc);
-    void StartAsyncHeroLoad();
 
     void ShowPage(NavPage page);
     void SetTheme(ThemeMode mode);
@@ -84,7 +83,6 @@ private:
     UINT dpi_ = 96;
     ThemeResources theme_;
     D2DBackbuffer backbuffer_;
-    ID2D1Bitmap* heroBitmap_ = nullptr;
     ID2D1Bitmap* brandBitmap_ = nullptr;
     ID2D1Bitmap* iconPreviewBitmap_ = nullptr;
     std::wstring iconPreviewLoadedPath_;
@@ -165,7 +163,6 @@ private:
     D2D1_RECT_F rFooterLink_{};
 
     D2D1_RECT_F rHeader_{};
-    D2D1_RECT_F rHero_{};
     D2D1_RECT_F rBadge_{};
     D2D1_RECT_F rLeftCard_{};
     D2D1_RECT_F rRightCard_{};

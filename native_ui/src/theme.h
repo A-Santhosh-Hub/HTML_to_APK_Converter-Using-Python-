@@ -141,6 +141,7 @@ public:
 private:
     std::wstring PickInstalledFont(const wchar_t* const* candidates, size_t count, const wchar_t* fallback) const;
     bool CreateFonts();
+    bool CreateIconResources();
 
     ThemeMode mode_ = ThemeMode::Dark;
     Palette palette_ = MakePalette(ThemeMode::Dark);
@@ -148,6 +149,11 @@ private:
     ID2D1Factory* d2dFactory_ = nullptr;
     IDWriteFactory* dwriteFactory_ = nullptr;
     IWICImagingFactory* wicFactory_ = nullptr;
+    ID2D1StrokeStyle* iconStrokeStyle_ = nullptr;
+    ID2D1PathGeometry* iconGeometries_[17]{};
+    mutable float cachedWaveW_ = -1.0f;
+    mutable float cachedWaveH_ = -1.0f;
+    mutable ID2D1PathGeometry* waveGeometries_[5]{};
 
     std::wstring bodyFontName_;
     std::wstring displayFontName_;
