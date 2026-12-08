@@ -1,0 +1,1760 @@
+#include "app_window.h"
+#include "dialogs.h"
+#include "../res/resource.h"
+
+#include <commctrl.h>
+#include <richedit.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <sstream>
+#include <thread>
+
+namespace san {
+
+namespace {
+
+enum HitId {
+    kHitNone = 0,
+    kHitBrandLink,
+    kHitFooterLink,
+    kHitNavProject,
+    kHitNavTools,
+    kHitNavHistory,
+    kHitNavSettings,
+    kHitSegLight,
+    kHitSegDark,
+    kHitBadge,
+
+    kHitSourceBrowse,
+    kHitChooseFolder,
+    kHitChooseHtml,
+    kHitBuildType,
+    kHitAdvanced,
+    kHitOutputBrowse,
+    kHitBuildBtn,
+
+    kHitJavaBrowse,
+    kHitSdkBrowse,
+    kHitManagedBrowse,
+    kHitReadLicense,
+    kHitAcceptLicense,
+    kHitDownloadTools,
+    kHitUsePaths,
+
+    kHitHistoryTable,
+    kHitHistoryRefresh,
+    kHitHistoryFolder,
+
+    kHitSetLight,
+    kHitSetDark,
+    kHitSetLowMem,
+
+    kHitOpenLog,
+    kHitCopyLog,
+    kHitReturnLive,
+    kHitOpenOutput,
+};
+
+constexpr UINT_PTR kTimerOfferSetup = 1;
+constexpr UINT_PTR kTimerProgress = 2;
+
+constexpr float kHistoryHeaderH = 30.0f;
+constexpr float kHistoryRowH = 34.0f;
+
+std::wstring GetCtrlText(HWND hwnd) {
+    if (!hwnd) return L"";
+    int len = GetWindowTextLengthW(hwnd);
+    if (len <= 0) return L"";
+    std::wstring out(len + 1, L'\0');
+    GetWindowTextW(hwnd, out.data(), len + 1);
+    out.resize(len);
+    return out;
+}
+
+HFONT CreateUiFont(const std::wstring& family, UINT dpi, int pt) {
+    int height = -MulDiv(pt, static_cast<int>(dpi), 72);
+    return CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, family.c_str());
+}
+
+struct HeroPixelBuffer {
+    UINT width = 0;
+    UINT height = 0;
+    std::vector<uint8_t> bgra;
+};
+
+HeroPixelBuffer* LoadHeroPixelsWic(const std::wstring& path, float maxHeightDip) {
+    if (!FileExists(path)) return nullptr;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IWICImagingFactory* wic = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
+        CoUninitialize();
+        return nullptr;
+    }
+
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapClipper* clipper = nullptr;
+    IWICBitmapScaler* scaler = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    HeroPixelBuffer* result = nullptr;
+
+    if (SUCCEEDED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                 WICDecodeMetadataCacheOnLoad, &decoder)) &&
+        SUCCEEDED(decoder->GetFrame(0, &frame))) {
+        UINT w = 0, h = 0;
+        frame->GetSize(&w, &h);
+        if (w > 0 && h > 0) {
+            UINT top = h / 6;
+            UINT bottom = (h * 8) / 9;
+            UINT cropH = (bottom > top) ? (bottom - top) : h;
+            IWICBitmapSource* src = frame;
+            WICRect rect{0, static_cast<INT>(top), static_cast<INT>(w), static_cast<INT>(cropH)};
+            if (SUCCEEDED(wic->CreateBitmapClipper(&clipper)) && SUCCEEDED(clipper->Initialize(frame, &rect))) {
+                src = clipper;
+            }
+            UINT targetH = static_cast<UINT>(maxHeightDip);
+            UINT targetW = std::max<UINT>(1, (w * targetH) / std::max<UINT>(1, cropH));
+            if (SUCCEEDED(wic->CreateBitmapScaler(&scaler)) &&
+                SUCCEEDED(scaler->Initialize(src, targetW, targetH, WICBitmapInterpolationModeFant)) &&
+                SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+                SUCCEEDED(conv->Initialize(scaler, GUID_WICPixelFormat32bppPBGRA,
+                                           WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+                result = new HeroPixelBuffer();
+                result->width = targetW;
+                result->height = targetH;
+                result->bgra.resize(static_cast<size_t>(targetW) * targetH * 4);
+                if (FAILED(conv->CopyPixels(nullptr, targetW * 4, static_cast<UINT>(result->bgra.size()),
+                                            result->bgra.data()))) {
+                    delete result;
+                    result = nullptr;
+                }
+            }
+        }
+    }
+
+    if (conv) conv->Release();
+    if (scaler) scaler->Release();
+    if (clipper) clipper->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    wic->Release();
+    CoUninitialize();
+    return result;
+}
+
+bool ContainsCi(const std::wstring& hay, const wchar_t* needle) {
+    return hay.find(needle) != std::wstring::npos;
+}
+
+} // namespace
+
+BuilderWindow::~BuilderWindow() {
+    if (licenseSession_.responseEvent) {
+        CloseHandle(licenseSession_.responseEvent);
+        licenseSession_.responseEvent = nullptr;
+    }
+    if (heroBitmap_) { heroBitmap_->Release(); heroBitmap_ = nullptr; }
+    backbuffer_.Reset();
+    if (editFont_) { DeleteObject(editFont_); editFont_ = nullptr; }
+    if (monoFont_) { DeleteObject(monoFont_); monoFont_ = nullptr; }
+    if (fieldBrush_) { DeleteObject(fieldBrush_); fieldBrush_ = nullptr; }
+    if (consoleBrush_) { DeleteObject(consoleBrush_); consoleBrush_ = nullptr; }
+    if (richEditLib_) { FreeLibrary(richEditLib_); richEditLib_ = nullptr; }
+}
+
+bool BuilderWindow::Create(HINSTANCE hInstance, int nCmdShow) {
+    hInstance_ = hInstance;
+    if (!theme_.Initialize()) return false;
+    richEditLib_ = LoadLibraryW(L"msftedit.dll");
+
+    InitState();
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = BuilderWindow::WndProc;
+    wc.hInstance = hInstance;
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APPICON));
+    wc.hIconSm = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APPICON));
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"SanStudioHtmlToApkWindow";
+    RegisterClassExW(&wc);
+
+    hwnd_ = CreateWindowExW(
+        WS_EX_ACCEPTFILES,
+        wc.lpszClassName,
+        kAppTitle,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1200, 780,
+        nullptr, nullptr, hInstance, this);
+
+    if (!hwnd_) return false;
+
+    dpi_ = GetDpiForWindow(hwnd_);
+    HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    int targetW = Px(1200.0f);
+    int targetH = Px(780.0f);
+    int posX = CW_USEDEFAULT;
+    int posY = CW_USEDEFAULT;
+    if (GetMonitorInfoW(mon, &mi)) {
+        int workW = mi.rcWork.right - mi.rcWork.left;
+        int workH = mi.rcWork.bottom - mi.rcWork.top;
+        targetW = std::min(targetW, std::max(Px(980.0f), workW - Px(32.0f)));
+        targetH = std::min(targetH, std::max(Px(675.0f), workH - Px(24.0f)));
+        posX = mi.rcWork.left + std::max(0, (workW - targetW) / 2);
+        posY = mi.rcWork.top + std::max(0, (workH - targetH) / 2);
+        SetWindowPos(hwnd_, nullptr, posX, posY, targetW, targetH, SWP_NOZORDER | SWP_NOACTIVATE);
+    } else {
+        SetWindowPos(hwnd_, nullptr, 0, 0, targetW, targetH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    UpdateEditFontsAndColors();
+    Layout();
+    ShowWindow(hwnd_, nCmdShow);
+    UpdateWindow(hwnd_);
+    StartAsyncHeroLoad();
+    SetTimer(hwnd_, kTimerOfferSetup, 350, nullptr);
+    return true;
+}
+
+void BuilderWindow::InitState() {
+    baseDir_ = FindBaseDir();
+    inputDir_ = JoinPath(baseDir_, L"input_project");
+    buildDir_ = JoinPath(baseDir_, L"build\\android_project");
+    outputDir_ = JoinPath(baseDir_, L"output");
+    logDir_ = JoinPath(baseDir_, L"logs");
+
+    preferences_ = ReadPreferences();
+    auto itTheme = preferences_.find(L"theme");
+    ThemeMode mode = (itTheme != preferences_.end() && itTheme->second == L"light") ? ThemeMode::Light : ThemeMode::Dark;
+    theme_.SetTheme(mode);
+
+    auto itLow = preferences_.find(L"low_memory");
+    advanced_.lowMemory = (itLow == preferences_.end()) || (itLow->second == L"on");
+    lastLog_ = FindLatestDesktopLog(logDir_);
+    licenseSession_.responseEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+}
+
+void BuilderWindow::CreateChildControls() {
+    auto mkEdit = [&](const std::wstring& text, bool readonly = false, DWORD extra = 0) {
+        DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | (readonly ? ES_READONLY : 0) | extra;
+        HWND e = CreateWindowExW(0, L"EDIT", text.c_str(), style, 0, 0, 100, 22, hwnd_, nullptr, hInstance_, nullptr);
+        return e;
+    };
+
+    editSource_ = mkEdit(inputDir_);
+    editName_ = mkEdit(L"");
+    editPackage_ = mkEdit(L"");
+    editVersion_ = mkEdit(L"1.0");
+    editCode_ = mkEdit(L"");
+    editOutput_ = mkEdit(JoinPath(outputDir_, L"app.apk"));
+
+    auto prefOr = [&](const wchar_t* k, const std::wstring& fallback) {
+        auto it = preferences_.find(k);
+        return (it != preferences_.end() && !it->second.empty()) ? it->second : fallback;
+    };
+    editJava_ = mkEdit(prefOr(L"java", L""));
+    editSdk_ = mkEdit(prefOr(L"sdk", L""));
+    editManaged_ = mkEdit(prefOr(L"managed_root", JoinPath(baseDir_, L".toolchain")));
+
+    const wchar_t* logClass = richEditLib_ ? MSFTEDIT_CLASS : L"EDIT";
+    richLog_ = CreateWindowExW(0, logClass, L"",
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+        0, 0, 100, 100, hwnd_, nullptr, hInstance_, nullptr);
+
+    UpdateEditFontsAndColors();
+    UseSource(inputDir_);
+    RefreshTools();
+    AppendLiveLog(L"Waiting for a build or tool setup.\n");
+    UpdateChildVisibility();
+}
+
+void BuilderWindow::UpdateEditFontsAndColors() {
+    if (editFont_) DeleteObject(editFont_);
+    if (monoFont_) DeleteObject(monoFont_);
+    if (fieldBrush_) DeleteObject(fieldBrush_);
+    if (consoleBrush_) DeleteObject(consoleBrush_);
+
+    editFont_ = CreateUiFont(theme_.BodyFontName(), dpi_, 10);
+    monoFont_ = CreateUiFont(theme_.MonoFontName(), dpi_, 10);
+    const Palette& c = theme_.Colors();
+    fieldBrush_ = CreateSolidBrush(c.field.ref);
+    consoleBrush_ = CreateSolidBrush(c.console.ref);
+
+    HWND edits[] = {editSource_, editName_, editPackage_, editVersion_, editCode_, editOutput_,
+                    editJava_, editSdk_, editManaged_};
+    for (HWND e : edits) {
+        if (e) SendMessageW(e, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
+    }
+
+    if (richLog_) {
+        SendMessageW(richLog_, WM_SETFONT, reinterpret_cast<WPARAM>(monoFont_), TRUE);
+        if (richEditLib_) {
+            SendMessageW(richLog_, EM_SETBKGNDCOLOR, 0, static_cast<LPARAM>(c.console.ref));
+            CHARFORMAT2W cf{};
+            cf.cbSize = sizeof(cf);
+            cf.dwMask = CFM_COLOR | CFM_FACE | CFM_SIZE;
+            cf.crTextColor = c.ink.ref;
+            cf.yHeight = 10 * 20;
+            wcsncpy_s(cf.szFaceName, theme_.MonoFontName().c_str(), _TRUNCATE);
+            SendMessageW(richLog_, EM_SETCHARFORMAT, SCF_DEFAULT, reinterpret_cast<LPARAM>(&cf));
+            // Re-color currently shown lines on theme change.
+            if (!previewPath_.empty()) {
+                PreviewHistory(static_cast<size_t>(selectedHistory_));
+            } else {
+                std::vector<std::wstring> lines(liveLog_.begin(), liveLog_.end());
+                ReplaceConsoleLines(lines);
+            }
+        }
+    }
+    theme_.ApplyWindowTitleBarTheme(hwnd_);
+}
+
+void BuilderWindow::UpdateChildVisibility() {
+    bool isProj = (page_ == NavPage::Project);
+    bool isTools = (page_ == NavPage::BuildTools);
+
+    auto show = [](HWND h, bool vis) {
+        if (h) ShowWindow(h, vis ? SW_SHOW : SW_HIDE);
+    };
+    show(editSource_, isProj);
+    show(editName_, isProj);
+    show(editPackage_, isProj);
+    show(editVersion_, isProj);
+    show(editCode_, isProj);
+    show(editOutput_, isProj);
+
+    show(editJava_, isTools);
+    show(editSdk_, isTools);
+    show(editManaged_, isTools);
+}
+
+void BuilderWindow::StartAsyncHeroLoad() {
+    std::wstring heroPath = JoinPath(baseDir_, L"desktop_assets\\android-hero.png");
+    HWND target = hwnd_;
+    std::thread([target, heroPath]() {
+        HeroPixelBuffer* buf = LoadHeroPixelsWic(heroPath, 138.0f);
+        if (buf) {
+            if (!PostMessageW(target, WM_APP_HERO_READY, 0, reinterpret_cast<LPARAM>(buf))) {
+                delete buf;
+            }
+        }
+    }).detach();
+}
+
+void BuilderWindow::Layout() {
+    if (!hwnd_) return;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    float w = std::max(600.0f, DipsX(rc.right));
+    float h = std::max(450.0f, DipsX(rc.bottom));
+
+    const float railW = 193.0f;
+    rRail_ = D2D1::RectF(0.0f, 0.0f, railW, h);
+    rBrandLink_ = D2D1::RectF(14.0f, 20.0f, railW - 14.0f, 68.0f);
+
+    float navY = 92.0f;
+    for (int i = 0; i < 4; ++i) {
+        rNav_[i] = D2D1::RectF(12.0f, navY + i * 44.0f, railW - 12.0f, navY + i * 44.0f + 38.0f);
+    }
+
+    float bottomStart = h - 104.0f;
+    rWave_ = D2D1::RectF(0.0f, navY + 4 * 44.0f + 6.0f, railW, bottomStart - 6.0f);
+    float segW = (railW - 32.0f) * 0.5f;
+    rSegLight_ = D2D1::RectF(16.0f, bottomStart + 3.0f, 16.0f + segW, bottomStart + 33.0f);
+    rSegDark_ = D2D1::RectF(16.0f + segW, bottomStart + 3.0f, railW - 16.0f, bottomStart + 33.0f);
+    rFooterLink_ = D2D1::RectF(94.0f, h - 34.0f, railW - 14.0f, h - 14.0f);
+
+    // Content shell
+    float sx = railW + 20.0f;
+    float sw = w - sx - 20.0f;
+    bool compact = (h < 740.0f);
+    float headerH = compact ? 74.0f : ((page_ == NavPage::Project && w >= 890.0f) ? 108.0f : 78.0f);
+    rHeader_ = D2D1::RectF(sx, 14.0f, sx + sw, 14.0f + headerH);
+    rBadge_ = D2D1::RectF(sx + sw - 196.0f, 24.0f, sx + sw, 56.0f);
+    rHero_ = D2D1::RectF(sx + sw - 370.0f, 4.0f, sx + sw - 208.0f, 14.0f + headerH);
+
+    float topCards = rHeader_.bottom + 8.0f;
+    float bottomCards = h - 18.0f;
+    float gap = 12.0f;
+    float leftW = std::max(365.0f, (sw - gap) * 0.50f);
+    rLeftCard_ = D2D1::RectF(sx, topCards, sx + leftW, bottomCards);
+    rRightCard_ = D2D1::RectF(sx + leftW + gap, topCards, sx + sw, bottomCards);
+
+    // Project page inside rLeftCard_
+    float lx = rLeftCard_.left + 16.0f;
+    float lr = rLeftCard_.right - 16.0f;
+    float lw = lr - lx;
+    float py = rLeftCard_.top + 14.0f;
+
+    float secStep = compact ? 52.0f : 62.0f;
+    float ySource = py + (compact ? 26.0f : 42.0f);
+    rSourceBox_ = D2D1::RectF(lx, ySource, lr - 94.0f, ySource + 33.0f);
+    rSourceBrowse_ = D2D1::RectF(lr - 88.0f, ySource, lr, ySource + 33.0f);
+
+    float yChooser = ySource + (compact ? 56.0f : 60.0f);
+    rChooseFolder_ = D2D1::RectF(lx, yChooser, lx + 142.0f, yChooser + 36.0f);
+    rChooseHtml_ = D2D1::RectF(lx + 150.0f, yChooser, lx + 286.0f, yChooser + 36.0f);
+
+    float yIdentity = yChooser + (compact ? 52.0f : 58.0f);
+    float colW = (lw - 10.0f) * 0.5f;
+    float yName = yIdentity + (compact ? 42.0f : 58.0f);
+    rNameBox_ = D2D1::RectF(lx, yName, lx + colW, yName + 33.0f);
+    rPackageBox_ = D2D1::RectF(lx + colW + 10.0f, yName, lr, yName + 33.0f);
+
+    float yVer = yName + secStep;
+    rVersionBox_ = D2D1::RectF(lx, yVer, lx + colW, yVer + 33.0f);
+    rCodeBox_ = D2D1::RectF(lx + colW + 10.0f, yVer, lr, yVer + 33.0f);
+
+    float yExport = yVer + (compact ? 48.0f : 54.0f);
+    float yKind = yExport + (compact ? 42.0f : 58.0f);
+    rBuildTypeDrop_ = D2D1::RectF(lx, yKind, lx + colW, yKind + 34.0f);
+    rAdvancedBtn_ = D2D1::RectF(lr - 168.0f, yKind, lr, yKind + 34.0f);
+
+    float yOut = yKind + (compact ? 54.0f : 60.0f);
+    rOutputBox_ = D2D1::RectF(lx, yOut, lr - 94.0f, yOut + 33.0f);
+    rOutputBrowse_ = D2D1::RectF(lr - 88.0f, yOut, lr, yOut + 33.0f);
+
+    float yBuild = rLeftCard_.bottom - 56.0f;
+    rBuildBtn_ = D2D1::RectF(lx, yBuild, lx + colW, yBuild + 40.0f);
+
+    // Build tools page inside rLeftCard_
+    float ty = rLeftCard_.top + 64.0f;
+    rJavaBox_ = D2D1::RectF(lx, ty, lr - 94.0f, ty + 33.0f);
+    rJavaBrowse_ = D2D1::RectF(lr - 88.0f, ty, lr, ty + 33.0f);
+    ty += 62.0f;
+    rSdkBox_ = D2D1::RectF(lx, ty, lr - 94.0f, ty + 33.0f);
+    rSdkBrowse_ = D2D1::RectF(lr - 88.0f, ty, lr, ty + 33.0f);
+    ty += 62.0f;
+    rManagedBox_ = D2D1::RectF(lx, ty, lr - 94.0f, ty + 33.0f);
+    rManagedBrowse_ = D2D1::RectF(lr - 88.0f, ty, lr, ty + 33.0f);
+
+    float yAuto = ty + 84.0f;
+    rReadLicense_ = D2D1::RectF(lx, yAuto, lx + 190.0f, yAuto + 34.0f);
+    rAcceptLicense_ = D2D1::RectF(lx, yAuto + 44.0f, lr, yAuto + 70.0f);
+    rDownloadTools_ = D2D1::RectF(lx, rLeftCard_.bottom - 56.0f, lx + 196.0f, rLeftCard_.bottom - 16.0f);
+    rUsePaths_ = D2D1::RectF(lr - 140.0f, rLeftCard_.bottom - 56.0f, lr, rLeftCard_.bottom - 16.0f);
+
+    // History page inside rLeftCard_
+    rHistoryTable_ = D2D1::RectF(lx, rLeftCard_.top + 50.0f, lr, rLeftCard_.bottom - 94.0f);
+    rHistoryRefresh_ = D2D1::RectF(lx, rLeftCard_.bottom - 52.0f, lx + 94.0f, rLeftCard_.bottom - 16.0f);
+    rHistoryFolder_ = D2D1::RectF(lr - 150.0f, rLeftCard_.bottom - 52.0f, lr, rLeftCard_.bottom - 16.0f);
+
+    // Settings page inside rLeftCard_
+    rSetLight_ = D2D1::RectF(lx, rLeftCard_.top + 52.0f, lx + 92.0f, rLeftCard_.top + 88.0f);
+    rSetDark_ = D2D1::RectF(lx + 100.0f, rLeftCard_.top + 52.0f, lx + 192.0f, rLeftCard_.top + 88.0f);
+    rSetLowMem_ = D2D1::RectF(lx, rLeftCard_.top + 158.0f, lr, rLeftCard_.top + 184.0f);
+
+    // Output panel inside rRightCard_
+    float rx = rRightCard_.left + 14.0f;
+    float rr = rRightCard_.right - 14.0f;
+    float ry = rRightCard_.top + 14.0f;
+    rCopyLog_ = D2D1::RectF(rr - 80.0f, ry - 2.0f, rr, ry + 32.0f);
+    rOpenLog_ = D2D1::RectF(rr - 208.0f, ry - 2.0f, rr - 86.0f, ry + 32.0f);
+
+    bool working = (running_ || installing_);
+    float statusH = working ? 82.0f : 66.0f;
+    rStatusCard_ = D2D1::RectF(rx, rRightCard_.bottom - 14.0f - statusH, rr, rRightCard_.bottom - 14.0f);
+    rOpenOutput_ = D2D1::RectF(rStatusCard_.right - 130.0f, rStatusCard_.top + 14.0f,
+                               rStatusCard_.right - 10.0f, rStatusCard_.top + 50.0f);
+    rProgressBar_ = D2D1::RectF(rStatusCard_.left + 10.0f, rStatusCard_.bottom - 14.0f,
+                                rStatusCard_.right - 10.0f, rStatusCard_.bottom - 7.0f);
+
+    rWell_ = D2D1::RectF(rx, ry + 42.0f, rr, rStatusCard_.top - 30.0f);
+    rReturnLive_ = D2D1::RectF(rWell_.right - 118.0f, rWell_.top + 6.0f, rWell_.right - 8.0f, rWell_.top + 32.0f);
+    rConsoleBox_ = D2D1::RectF(rWell_.left + 8.0f, rWell_.top + 38.0f, rWell_.right - 8.0f, rWell_.bottom - 8.0f);
+
+    // Move native child EDIT controls
+    auto placeIconEdit = [&](HWND edit, const D2D1_RECT_F& box, float leftPad = 32.0f) {
+        if (!edit) return;
+        MoveWindow(edit,
+                   Px(box.left + leftPad),
+                   Px(box.top + 8.0f),
+                   std::max(20, Px((box.right - box.left) - leftPad - 8.0f)),
+                   std::max(16, Px((box.bottom - box.top) - 16.0f)),
+                   TRUE);
+    };
+
+    placeIconEdit(editSource_, rSourceBox_, 32.0f);
+    placeIconEdit(editName_, rNameBox_, 32.0f);
+    placeIconEdit(editPackage_, rPackageBox_, 32.0f);
+    placeIconEdit(editVersion_, rVersionBox_, 32.0f);
+    placeIconEdit(editCode_, rCodeBox_, 32.0f);
+    placeIconEdit(editOutput_, rOutputBox_, 32.0f);
+
+    placeIconEdit(editJava_, rJavaBox_, 10.0f);
+    placeIconEdit(editSdk_, rSdkBox_, 10.0f);
+    placeIconEdit(editManaged_, rManagedBox_, 10.0f);
+
+    if (richLog_) {
+        MoveWindow(richLog_,
+                   Px(rConsoleBox_.left + 6.0f),
+                   Px(rConsoleBox_.top + 6.0f),
+                   std::max(40, Px((rConsoleBox_.right - rConsoleBox_.left) - 12.0f)),
+                   std::max(40, Px((rConsoleBox_.bottom - rConsoleBox_.top) - 12.0f)),
+                   TRUE);
+    }
+
+    // Build hit target table for mouse clicks & hover
+    hitTargets_.clear();
+    hitTargets_.push_back({kHitBrandLink, rBrandLink_, true});
+    hitTargets_.push_back({kHitFooterLink, rFooterLink_, true});
+    hitTargets_.push_back({kHitNavProject, rNav_[0], true});
+    hitTargets_.push_back({kHitNavTools, rNav_[1], true});
+    hitTargets_.push_back({kHitNavHistory, rNav_[2], true});
+    hitTargets_.push_back({kHitNavSettings, rNav_[3], true});
+    hitTargets_.push_back({kHitSegLight, rSegLight_, true});
+    hitTargets_.push_back({kHitSegDark, rSegDark_, true});
+    hitTargets_.push_back({kHitBadge, rBadge_, true});
+
+    if (page_ == NavPage::Project) {
+        hitTargets_.push_back({kHitSourceBrowse, rSourceBrowse_, true});
+        hitTargets_.push_back({kHitChooseFolder, rChooseFolder_, true});
+        hitTargets_.push_back({kHitChooseHtml, rChooseHtml_, true});
+        hitTargets_.push_back({kHitBuildType, rBuildTypeDrop_, true});
+        hitTargets_.push_back({kHitAdvanced, rAdvancedBtn_, true});
+        if (!projectOnly_) hitTargets_.push_back({kHitOutputBrowse, rOutputBrowse_, true});
+        if (!working) hitTargets_.push_back({kHitBuildBtn, rBuildBtn_, true});
+    } else if (page_ == NavPage::BuildTools) {
+        hitTargets_.push_back({kHitJavaBrowse, rJavaBrowse_, true});
+        hitTargets_.push_back({kHitSdkBrowse, rSdkBrowse_, true});
+        hitTargets_.push_back({kHitManagedBrowse, rManagedBrowse_, true});
+        hitTargets_.push_back({kHitReadLicense, rReadLicense_, true});
+        hitTargets_.push_back({kHitAcceptLicense, rAcceptLicense_, true});
+        if (!working) {
+            hitTargets_.push_back({kHitDownloadTools, rDownloadTools_, true});
+            hitTargets_.push_back({kHitUsePaths, rUsePaths_, true});
+        }
+    } else if (page_ == NavPage::BuildHistory) {
+        hitTargets_.push_back({kHitHistoryTable, rHistoryTable_, true});
+        hitTargets_.push_back({kHitHistoryRefresh, rHistoryRefresh_, true});
+        if (DirExists(logDir_)) hitTargets_.push_back({kHitHistoryFolder, rHistoryFolder_, true});
+    } else if (page_ == NavPage::Settings) {
+        hitTargets_.push_back({kHitSetLight, rSetLight_, true});
+        hitTargets_.push_back({kHitSetDark, rSetDark_, true});
+        hitTargets_.push_back({kHitSetLowMem, rSetLowMem_, true});
+    }
+
+    if ((!previewPath_.empty() || !lastLog_.empty()) && (!working || !previewPath_.empty())) {
+        hitTargets_.push_back({kHitOpenLog, rOpenLog_, true});
+    }
+    hitTargets_.push_back({kHitCopyLog, rCopyLog_, true});
+    if (!previewPath_.empty()) {
+        hitTargets_.push_back({kHitReturnLive, rReturnLive_, true});
+    }
+    if (!lastOutput_.empty()) {
+        hitTargets_.push_back({kHitOpenOutput, rOpenOutput_, true});
+    }
+}
+
+void BuilderWindow::Paint(HDC targetDc) {
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    int pxW = std::max<int>(1, rc.right);
+    int pxH = std::max<int>(1, rc.bottom);
+    ID2D1DCRenderTarget* rt_ = backbuffer_.Begin(theme_.D2DFactory(), pxW, pxH, dpi_);
+    if (!rt_) return;
+
+    const Palette& c = theme_.Colors();
+    rt_->Clear(c.canvas.d2d);
+
+    // 1. Left Rail
+    {
+        ID2D1SolidColorBrush* b = nullptr;
+        if (SUCCEEDED(rt_->CreateSolidColorBrush(c.rail.d2d, &b))) {
+            rt_->FillRectangle(rRail_, b);
+            b->Release();
+        }
+    }
+
+    theme_.DrawWaveBackground(rt_, rWave_);
+
+    theme_.DrawSanStudioMark(rt_, D2D1::RectF(14.0f, 22.0f, 55.0f, 63.0f));
+    theme_.DrawTextLine(rt_, L"SanStudio", theme_.BrandFont(),
+                        D2D1::RectF(63.0f, 20.0f, rRail_.right - 10.0f, 44.0f),
+                        hoverId_ == kHitBrandLink ? c.link.d2d : c.ink.d2d);
+    theme_.DrawTextLine(rt_, L"APK Builder", theme_.BodySmallFont(),
+                        D2D1::RectF(63.0f, 44.0f, rRail_.right - 10.0f, 64.0f), c.muted.d2d);
+
+    struct NavDef { NavPage page; const wchar_t* label; IconId icon; int id; };
+    const NavDef navs[] = {
+        {NavPage::Project, L"Project", IconId::Folder, kHitNavProject},
+        {NavPage::BuildTools, L"Build tools", IconId::Tools, kHitNavTools},
+        {NavPage::BuildHistory, L"Build history", IconId::Clock, kHitNavHistory},
+        {NavPage::Settings, L"Settings", IconId::Settings, kHitNavSettings},
+    };
+    for (int i = 0; i < 4; ++i) {
+        ButtonVisual bv{};
+        bv.rect = rNav_[i];
+        bv.label = navs[i].label;
+        bv.icon = navs[i].icon;
+        bv.hasIcon = true;
+        bv.navStyle = true;
+        bv.selected = (page_ == navs[i].page);
+        bv.hovered = (hoverId_ == navs[i].id);
+        bv.pressed = (pressedId_ == navs[i].id);
+        theme_.DrawButton(rt_, bv);
+    }
+
+    // Theme segment container
+    D2D1_RECT_F segWrap{13.0f, rSegLight_.top - 3.0f, rRail_.right - 13.0f, rSegLight_.bottom + 3.0f};
+    theme_.DrawRoundedBox(rt_, segWrap, 10.0f, c.rail.d2d, c.line.d2d, 1.0f);
+    {
+        ButtonVisual lightSeg{rSegLight_, L"Light", IconId::Sun, true, true, hoverId_ == kHitSegLight,
+                              pressedId_ == kHitSegLight, false, false, false, theme_.Mode() == ThemeMode::Light, false, true};
+        ButtonVisual darkSeg{rSegDark_, L"Dark", IconId::Moon, true, true, hoverId_ == kHitSegDark,
+                             pressedId_ == kHitSegDark, false, false, false, theme_.Mode() == ThemeMode::Dark, false, true};
+        theme_.DrawButton(rt_, lightSeg);
+        theme_.DrawButton(rt_, darkSeg);
+    }
+
+    // Divider + Footer
+    {
+        ID2D1SolidColorBrush* lineB = nullptr;
+        if (SUCCEEDED(rt_->CreateSolidColorBrush(c.line.d2d, &lineB))) {
+            float dy = rSegLight_.bottom + 12.0f;
+            rt_->DrawLine(D2D1::Point2F(13.0f, dy), D2D1::Point2F(rRail_.right - 13.0f, dy), lineB, 1.0f);
+            lineB->Release();
+        }
+    }
+    theme_.DrawTextLine(rt_, std::wstring(L"Version ") + kBuilderVersion, theme_.BodySmallFont(),
+                        D2D1::RectF(14.0f, rSegLight_.bottom + 18.0f, rRail_.right - 14.0f, rSegLight_.bottom + 36.0f),
+                        c.muted.d2d);
+    theme_.DrawTextLine(rt_, L"Developed By ", theme_.BodySmallFont(),
+                        D2D1::RectF(14.0f, rFooterLink_.top, rFooterLink_.left, rFooterLink_.bottom), c.muted.d2d);
+    theme_.DrawTextLine(rt_, L"SanStudio", theme_.LinkFont(),
+                        rFooterLink_, hoverId_ == kHitFooterLink ? c.ink.d2d : c.link.d2d);
+
+    // 2. Top Header
+    const wchar_t* titleMain = L"";
+    const wchar_t* titleAccent = L"";
+    const wchar_t* subtitle = L"";
+    switch (page_) {
+        case NavPage::Project:
+            titleMain = L"Build an ";
+            titleAccent = L"Android App";
+            subtitle = L"Package a website folder or HTML file into an APK.";
+            break;
+        case NavPage::BuildTools:
+            titleMain = L"Android build tools";
+            subtitle = L"Install or select the SDK and JDK used by the converter.";
+            break;
+        case NavPage::BuildHistory:
+            titleMain = L"Build history";
+            subtitle = L"Review APK builds, project exports, and SDK setup runs.";
+            break;
+        case NavPage::Settings:
+            titleMain = L"Settings";
+            subtitle = L"Choose how the workspace looks and builds.";
+            break;
+    }
+
+    float titleX = rHeader_.left;
+    float titleY = rHeader_.top + 6.0f;
+    if (wcslen(titleAccent) > 0) {
+        // Measure "Build an " cleanly
+        IDWriteTextLayout* tl = nullptr;
+        float mainW = 148.0f;
+        if (SUCCEEDED(theme_.DWriteFactory()->CreateTextLayout(
+                titleMain, static_cast<UINT32>(wcslen(titleMain)), theme_.TitleFont(), 400.0f, 60.0f, &tl))) {
+            DWRITE_TEXT_METRICS m{};
+            tl->GetMetrics(&m);
+            mainW = m.widthIncludingTrailingWhitespace;
+            tl->Release();
+        }
+        theme_.DrawTextLine(rt_, titleMain, theme_.TitleFont(),
+                            D2D1::RectF(titleX, titleY, titleX + mainW + 6.0f, titleY + 42.0f), c.ink.d2d,
+                            DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
+        theme_.DrawTextLine(rt_, titleAccent, theme_.TitleFont(),
+                            D2D1::RectF(titleX + mainW, titleY, rHeader_.right - 210.0f, titleY + 42.0f),
+                            c.link.d2d);
+    } else {
+        theme_.DrawTextLine(rt_, titleMain, theme_.TitleFont(),
+                            D2D1::RectF(titleX, titleY, rHeader_.right - 210.0f, titleY + 42.0f), c.ink.d2d);
+    }
+    theme_.DrawTextLine(rt_, subtitle, theme_.BodyFont(),
+                        D2D1::RectF(titleX, titleY + 42.0f, rHeader_.right - 210.0f, titleY + 64.0f), c.muted.d2d);
+
+    float wDips = DipsX(rc.right);
+    float hDips = DipsX(rc.bottom);
+    bool compact = (hDips < 740.0f);
+    if (!compact && heroBitmap_ && page_ == NavPage::Project && wDips >= 890.0f) {
+        D2D1_SIZE_F bmpSize = heroBitmap_->GetSize();
+        float availH = rHero_.bottom - rHero_.top;
+        float scale = std::min(1.0f, availH / std::max(1.0f, bmpSize.height));
+        float drawW = bmpSize.width * scale;
+        float drawH = bmpSize.height * scale;
+        float dx = rHero_.left + ((rHero_.right - rHero_.left) - drawW) * 0.5f;
+        float dy = rHero_.top + ((rHero_.bottom - rHero_.top) - drawH) * 0.5f;
+        rt_->DrawBitmap(heroBitmap_, D2D1::RectF(dx, dy, dx + drawW, dy + drawH));
+    }
+
+    D2D1_COLOR_F badgeBg = installing_ ? c.surface.d2d : (detected_.Ready() ? c.successBg.d2d : c.warningBg.d2d);
+    D2D1_COLOR_F badgeFg = installing_ ? c.ink.d2d : (detected_.Ready() ? c.success.d2d : c.warning.d2d);
+    theme_.DrawBadge(rt_, rBadge_, toolBadgeText_, badgeBg, badgeFg, !installing_ && detected_.Ready());
+
+    // 3. Main Cards
+    theme_.DrawRoundedBox(rt_, rLeftCard_, 13.0f, c.panel.d2d, c.line.d2d, 1.0f);
+    theme_.DrawRoundedBox(rt_, rRightCard_, 13.0f, c.panel.d2d, c.line.d2d, 1.0f);
+
+    auto drawSectionHeading = [&](float x, float y, IconId icon, const wchar_t* title, const wchar_t* desc) {
+        theme_.DrawIcon(rt_, icon, D2D1::RectF(x, y + 3.0f, x + 24.0f, y + 27.0f), c.link.d2d, 1.85f);
+        theme_.DrawTextLine(rt_, title, theme_.HeadingFont(),
+                            D2D1::RectF(x + 32.0f, y, rLeftCard_.right - 16.0f, y + 22.0f), c.ink.d2d);
+        if (!compact && desc && wcslen(desc) > 0) {
+            theme_.DrawTextLine(rt_, desc, theme_.BodySmallFont(),
+                                D2D1::RectF(x + 32.0f, y + 21.0f, rLeftCard_.right - 16.0f, y + 38.0f), c.muted.d2d);
+        }
+    };
+
+    auto drawIconFieldBox = [&](const D2D1_RECT_F& r, HWND edit, IconId icon, bool showIcon = true) {
+        bool focused = (edit && GetFocus() == edit);
+        theme_.DrawRoundedBox(rt_, r, 6.0f, c.field.d2d, focused ? c.accent.d2d : c.line.d2d, 1.0f);
+        if (showIcon) {
+            theme_.DrawIcon(rt_, icon, D2D1::RectF(r.left + 8.0f, r.top + 8.0f, r.left + 25.0f, r.top + 25.0f),
+                            c.muted.d2d, 1.7f);
+        }
+    };
+
+    float lx = rLeftCard_.left + 16.0f;
+    float lr = rLeftCard_.right - 16.0f;
+    bool working = (running_ || installing_);
+
+    if (page_ == NavPage::Project) {
+        float py = rLeftCard_.top + 14.0f;
+        drawSectionHeading(lx, py, IconId::Link, L"Website", L"Folders include linked scripts, styles, and images.");
+        drawIconFieldBox(rSourceBox_, editSource_, IconId::Folder);
+        theme_.DrawButton(rt_, ButtonVisual{rSourceBrowse_, L"Browse", IconId::Folder, true, true,
+                                            hoverId_ == kHitSourceBrowse, pressedId_ == kHitSourceBrowse});
+        theme_.DrawTextLine(rt_, sourceHint_, theme_.BodySmallFont(),
+                            D2D1::RectF(lx, rSourceBox_.bottom + 3.0f, lr, rSourceBox_.bottom + 21.0f), c.muted.d2d);
+        theme_.DrawButton(rt_, ButtonVisual{rChooseFolder_, L"Choose folder", IconId::Folder, true, true,
+                                            hoverId_ == kHitChooseFolder, pressedId_ == kHitChooseFolder, false, true});
+        theme_.DrawButton(rt_, ButtonVisual{rChooseHtml_, L"Choose HTML", IconId::Code, true, true,
+                                            hoverId_ == kHitChooseHtml, pressedId_ == kHitChooseHtml});
+
+        float sep1 = rChooseFolder_.bottom + 8.0f;
+        {
+            ID2D1SolidColorBrush* lb = nullptr;
+            if (SUCCEEDED(rt_->CreateSolidColorBrush(c.line.d2d, &lb))) {
+                rt_->DrawLine(D2D1::Point2F(lx, sep1), D2D1::Point2F(lr, sep1), lb, 1.0f);
+                lb->Release();
+            }
+        }
+        drawSectionHeading(lx, sep1 + 6.0f, IconId::Layers, L"App identity", L"Set the app name and package used by Android.");
+        theme_.DrawTextLine(rt_, L"App name", theme_.BodyFont(),
+                            D2D1::RectF(rNameBox_.left, rNameBox_.top - 20.0f, rNameBox_.right, rNameBox_.top - 2.0f), c.ink.d2d);
+        theme_.DrawTextLine(rt_, L"Package ID", theme_.BodyFont(),
+                            D2D1::RectF(rPackageBox_.left, rPackageBox_.top - 20.0f, rPackageBox_.right, rPackageBox_.top - 2.0f), c.ink.d2d);
+        drawIconFieldBox(rNameBox_, editName_, IconId::Rocket);
+        drawIconFieldBox(rPackageBox_, editPackage_, IconId::Package);
+
+        theme_.DrawTextLine(rt_, L"Version name", theme_.BodyFont(),
+                            D2D1::RectF(rVersionBox_.left, rVersionBox_.top - 20.0f, rVersionBox_.right, rVersionBox_.top - 2.0f), c.ink.d2d);
+        theme_.DrawTextLine(rt_, L"Version code (optional)", theme_.BodyFont(),
+                            D2D1::RectF(rCodeBox_.left, rCodeBox_.top - 20.0f, rCodeBox_.right, rCodeBox_.top - 2.0f), c.ink.d2d);
+        drawIconFieldBox(rVersionBox_, editVersion_, IconId::File);
+        drawIconFieldBox(rCodeBox_, editCode_, IconId::Code);
+
+        float sep2 = rVersionBox_.bottom + 8.0f;
+        {
+            ID2D1SolidColorBrush* lb = nullptr;
+            if (SUCCEEDED(rt_->CreateSolidColorBrush(c.line.d2d, &lb))) {
+                rt_->DrawLine(D2D1::Point2F(lx, sep2), D2D1::Point2F(lr, sep2), lb, 1.0f);
+                lb->Release();
+            }
+        }
+        drawSectionHeading(lx, sep2 + 6.0f, IconId::Package, L"Export", L"Choose an APK or an Android Studio project.");
+        theme_.DrawTextLine(rt_, L"Build type", theme_.BodyFont(),
+                            D2D1::RectF(rBuildTypeDrop_.left, rBuildTypeDrop_.top - 20.0f, rBuildTypeDrop_.right, rBuildTypeDrop_.top - 2.0f),
+                            c.ink.d2d);
+        ButtonVisual drop{};
+        drop.rect = rBuildTypeDrop_;
+        drop.label = projectOnly_ ? L"Android Studio project" : L"Android APK";
+        drop.dropdownStyle = true;
+        drop.hovered = (hoverId_ == kHitBuildType);
+        theme_.DrawButton(rt_, drop);
+
+        theme_.DrawButton(rt_, ButtonVisual{rAdvancedBtn_, L"Advanced options", IconId::Settings, true, true,
+                                            hoverId_ == kHitAdvanced, pressedId_ == kHitAdvanced});
+
+        theme_.DrawTextLine(rt_, projectOnly_ ? L"Android Studio project location" : L"APK output file",
+                            theme_.BodyFont(),
+                            D2D1::RectF(rOutputBox_.left, rOutputBox_.top - 20.0f, lr, rOutputBox_.top - 2.0f), c.ink.d2d);
+        drawIconFieldBox(rOutputBox_, editOutput_, IconId::File);
+        theme_.DrawButton(rt_, ButtonVisual{rOutputBrowse_, L"Browse", IconId::Folder, true, !projectOnly_,
+                                            hoverId_ == kHitOutputBrowse, pressedId_ == kHitOutputBrowse});
+
+        ButtonVisual buildBtn{};
+        buildBtn.rect = rBuildBtn_;
+        buildBtn.label = projectOnly_ ? L"Generate project" : L"Build APK";
+        buildBtn.icon = IconId::Rocket;
+        buildBtn.hasIcon = true;
+        buildBtn.enabled = !working;
+        buildBtn.gradient = true;
+        buildBtn.hovered = (hoverId_ == kHitBuildBtn);
+        buildBtn.pressed = (pressedId_ == kHitBuildBtn);
+        theme_.DrawButton(rt_, buildBtn);
+
+        theme_.DrawTextLine(rt_, L"Ctrl+Enter to build", theme_.BodySmallFont(),
+                            D2D1::RectF(rBuildBtn_.right + 8.0f, rBuildBtn_.top, lr, rBuildBtn_.bottom),
+                            c.muted.d2d, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    } else if (page_ == NavPage::BuildTools) {
+        theme_.DrawTextLine(rt_, L"Tool locations", theme_.HeadingFont(),
+                            D2D1::RectF(lx, rLeftCard_.top + 12.0f, lr, rLeftCard_.top + 34.0f), c.ink.d2d);
+        theme_.DrawTextLine(rt_, std::wstring(L"Platform 34, Build Tools ") + kBuildTools, theme_.BodySmallFont(),
+                            D2D1::RectF(lx, rLeftCard_.top + 36.0f, lx + 220.0f, rLeftCard_.top + 54.0f), c.muted.d2d);
+        theme_.DrawTextLine(rt_, detectedToolsText_, theme_.BodySmallFont(),
+                            D2D1::RectF(lx + 180.0f, rLeftCard_.top + 36.0f, lr, rLeftCard_.top + 54.0f),
+                            c.muted.d2d, DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        auto drawToolRow = [&](const wchar_t* label, const D2D1_RECT_F& box, const D2D1_RECT_F& browse, HWND edit, int hitId) {
+            theme_.DrawTextLine(rt_, label, theme_.BodyFont(),
+                                D2D1::RectF(box.left, box.top - 22.0f, box.right, box.top - 2.0f), c.ink.d2d);
+            drawIconFieldBox(box, edit, IconId::Folder, false);
+            theme_.DrawButton(rt_, ButtonVisual{browse, L"Browse", IconId::Folder, false, true,
+                                                hoverId_ == hitId, pressedId_ == hitId});
+        };
+        drawToolRow(L"Existing JDK folder", rJavaBox_, rJavaBrowse_, editJava_, kHitJavaBrowse);
+        drawToolRow(L"Existing Android SDK folder", rSdkBox_, rSdkBrowse_, editSdk_, kHitSdkBrowse);
+        drawToolRow(L"Download missing tools to", rManagedBox_, rManagedBrowse_, editManaged_, kHitManagedBrowse);
+
+        theme_.DrawTextLine(rt_, L"Leave existing paths blank to detect installed tools automatically.",
+                            theme_.BodySmallFont(),
+                            D2D1::RectF(lx, rManagedBox_.bottom + 8.0f, lr, rManagedBox_.bottom + 26.0f), c.muted.d2d);
+        {
+            ID2D1SolidColorBrush* lb = nullptr;
+            if (SUCCEEDED(rt_->CreateSolidColorBrush(c.line.d2d, &lb))) {
+                float sy = rManagedBox_.bottom + 34.0f;
+                rt_->DrawLine(D2D1::Point2F(lx, sy), D2D1::Point2F(lr, sy), lb, 1.0f);
+                lb->Release();
+            }
+        }
+        theme_.DrawTextLine(rt_, L"Automatic setup", theme_.HeadingFont(),
+                            D2D1::RectF(lx, rReadLicense_.top - 32.0f, lr, rReadLicense_.top - 8.0f), c.ink.d2d);
+        theme_.DrawButton(rt_, ButtonVisual{rReadLicense_, L"Read Android SDK license", IconId::External, false, true,
+                                            hoverId_ == kHitReadLicense, pressedId_ == kHitReadLicense});
+        theme_.DrawCheckbox(rt_, rAcceptLicense_, L"I accept the Android SDK license for these downloads.",
+                            acceptedLicense_, hoverId_ == kHitAcceptLicense);
+        theme_.DrawButton(rt_, ButtonVisual{rDownloadTools_, L"Download missing tools", IconId::Tools, false, !working,
+                                            hoverId_ == kHitDownloadTools, pressedId_ == kHitDownloadTools, false, true});
+        theme_.DrawButton(rt_, ButtonVisual{rUsePaths_, L"Use these paths", IconId::Check, false, !working,
+                                            hoverId_ == kHitUsePaths, pressedId_ == kHitUsePaths});
+    } else if (page_ == NavPage::BuildHistory) {
+        theme_.DrawTextLine(rt_, L"Recent runs", theme_.HeadingFont(),
+                            D2D1::RectF(lx, rLeftCard_.top + 14.0f, lr, rLeftCard_.top + 38.0f), c.ink.d2d);
+        theme_.DrawRoundedBox(rt_, rHistoryTable_, 8.0f, c.field.d2d, c.line.d2d, 1.0f);
+
+        float tw = rHistoryTable_.right - rHistoryTable_.left;
+        float col1 = rHistoryTable_.left + tw * 0.40f;
+        float col2 = rHistoryTable_.left + tw * 0.66f;
+        D2D1_RECT_F hdr{rHistoryTable_.left + 1.0f, rHistoryTable_.top + 1.0f,
+                        rHistoryTable_.right - 1.0f, rHistoryTable_.top + kHistoryHeaderH};
+        theme_.DrawRoundedBox(rt_, hdr, 6.0f, c.surface.d2d, D2D1::ColorF(0, 0, 0, 0), 0.0f);
+        theme_.DrawTextLine(rt_, L"Started", theme_.BodySmallBoldFont(),
+                            D2D1::RectF(rHistoryTable_.left + 10.0f, hdr.top, col1, hdr.bottom), c.ink.d2d);
+        theme_.DrawTextLine(rt_, L"Run", theme_.BodySmallBoldFont(),
+                            D2D1::RectF(col1 + 6.0f, hdr.top, col2, hdr.bottom), c.ink.d2d);
+        theme_.DrawTextLine(rt_, L"Result", theme_.BodySmallBoldFont(),
+                            D2D1::RectF(col2 + 6.0f, hdr.top, rHistoryTable_.right - 10.0f, hdr.bottom), c.ink.d2d);
+
+        D2D1_RECT_F bodyClip{rHistoryTable_.left + 1.0f, hdr.bottom, rHistoryTable_.right - 1.0f, rHistoryTable_.bottom - 1.0f};
+        rt_->PushAxisAlignedClip(bodyClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        for (size_t i = 0; i < historyEntries_.size(); ++i) {
+            float ry = bodyClip.top + i * kHistoryRowH - historyScroll_;
+            if (ry + kHistoryRowH < bodyClip.top || ry > bodyClip.bottom) continue;
+            D2D1_RECT_F rowR{bodyClip.left, ry, bodyClip.right, ry + kHistoryRowH};
+            if (static_cast<int>(i) == selectedHistory_) {
+                ID2D1SolidColorBrush* sb = nullptr;
+                if (SUCCEEDED(rt_->CreateSolidColorBrush(c.selected.d2d, &sb))) {
+                    rt_->FillRectangle(rowR, sb);
+                    sb->Release();
+                }
+            }
+            theme_.DrawTextLine(rt_, historyEntries_[i].started, theme_.BodySmallFont(),
+                                D2D1::RectF(rowR.left + 10.0f, rowR.top, col1, rowR.bottom), c.ink.d2d);
+            theme_.DrawTextLine(rt_, historyEntries_[i].kind, theme_.BodySmallFont(),
+                                D2D1::RectF(col1 + 6.0f, rowR.top, col2, rowR.bottom), c.ink.d2d);
+            D2D1_COLOR_F resColor = c.ink.d2d;
+            if (historyEntries_[i].result == L"Failed" || historyEntries_[i].result == L"Cancelled") resColor = c.error.d2d;
+            else if (historyEntries_[i].result == L"APK built" || historyEntries_[i].result == L"Tools ready" ||
+                     historyEntries_[i].result == L"Project generated") resColor = c.success.d2d;
+            theme_.DrawTextLine(rt_, historyEntries_[i].result, theme_.BodySmallFont(),
+                                D2D1::RectF(col2 + 6.0f, rowR.top, rowR.right - 10.0f, rowR.bottom), resColor);
+        }
+        rt_->PopAxisAlignedClip();
+
+        theme_.DrawTextLine(rt_, historyInfo_, theme_.BodySmallFont(),
+                            D2D1::RectF(lx, rHistoryTable_.bottom + 8.0f, lr, rHistoryTable_.bottom + 28.0f), c.muted.d2d);
+        theme_.DrawButton(rt_, ButtonVisual{rHistoryRefresh_, L"Refresh", IconId::Clock, false, true,
+                                            hoverId_ == kHitHistoryRefresh, pressedId_ == kHitHistoryRefresh});
+        theme_.DrawButton(rt_, ButtonVisual{rHistoryFolder_, L"Open logs folder", IconId::Folder, false, DirExists(logDir_),
+                                            hoverId_ == kHitHistoryFolder, pressedId_ == kHitHistoryFolder});
+    } else if (page_ == NavPage::Settings) {
+        theme_.DrawTextLine(rt_, L"Appearance", theme_.HeadingFont(),
+                            D2D1::RectF(lx, rLeftCard_.top + 14.0f, lr, rLeftCard_.top + 38.0f), c.ink.d2d);
+        theme_.DrawButton(rt_, ButtonVisual{rSetLight_, L"Light", IconId::Sun, true, true,
+                                            hoverId_ == kHitSetLight, pressedId_ == kHitSetLight});
+        theme_.DrawButton(rt_, ButtonVisual{rSetDark_, L"Dark", IconId::Moon, true, true,
+                                            hoverId_ == kHitSetDark, pressedId_ == kHitSetDark});
+        {
+            ID2D1SolidColorBrush* lb = nullptr;
+            if (SUCCEEDED(rt_->CreateSolidColorBrush(c.line.d2d, &lb))) {
+                float sy = rSetLight_.bottom + 18.0f;
+                rt_->DrawLine(D2D1::Point2F(lx, sy), D2D1::Point2F(lr, sy), lb, 1.0f);
+                lb->Release();
+            }
+        }
+        theme_.DrawTextLine(rt_, L"Build defaults", theme_.HeadingFont(),
+                            D2D1::RectF(lx, rSetLight_.bottom + 32.0f, lr, rSetLight_.bottom + 56.0f), c.ink.d2d);
+        theme_.DrawCheckbox(rt_, rSetLowMem_, L"Use low-memory builds by default",
+                            advanced_.lowMemory, hoverId_ == kHitSetLowMem);
+        theme_.DrawTextLine(rt_, L"Uses a 1 GiB Gradle heap and one worker.", theme_.BodySmallFont(),
+                            D2D1::RectF(lx, rSetLowMem_.bottom + 6.0f, lr, rSetLowMem_.bottom + 24.0f), c.muted.d2d);
+    }
+
+    // 4. Right Build Output Panel
+    float rx = rRightCard_.left + 14.0f;
+    float ry = rRightCard_.top + 14.0f;
+    theme_.DrawIcon(rt_, IconId::Terminal, D2D1::RectF(rx, ry + 3.0f, rx + 24.0f, ry + 27.0f), c.link.d2d, 1.85f);
+    theme_.DrawTextLine(rt_, L"Build output", theme_.HeadingFont(),
+                        D2D1::RectF(rx + 32.0f, ry, rOpenLog_.left - 8.0f, ry + 28.0f), c.ink.d2d);
+
+    bool logEnabled = (!previewPath_.empty() || !lastLog_.empty()) && (!working || !previewPath_.empty());
+    theme_.DrawButton(rt_, ButtonVisual{rOpenLog_, L"Open log file", IconId::File, true, logEnabled,
+                                        hoverId_ == kHitOpenLog, pressedId_ == kHitOpenLog});
+    theme_.DrawButton(rt_, ButtonVisual{rCopyLog_, L"Copy", IconId::Copy, true, true,
+                                        hoverId_ == kHitCopyLog, pressedId_ == kHitCopyLog});
+
+    theme_.DrawRoundedBox(rt_, rWell_, 9.0f, c.field.d2d, c.line.d2d, 1.0f);
+    theme_.DrawIcon(rt_, IconId::Terminal,
+                    D2D1::RectF(rWell_.left + 10.0f, rWell_.top + 11.0f, rWell_.left + 26.0f, rWell_.top + 27.0f),
+                    c.success.d2d, 1.75f);
+    theme_.DrawTextLine(rt_, logTitle_, theme_.BodyBoldFont(),
+                        D2D1::RectF(rWell_.left + 32.0f, rWell_.top + 6.0f, rReturnLive_.left - 8.0f, rWell_.top + 32.0f),
+                        c.ink.d2d);
+    if (!previewPath_.empty()) {
+        theme_.DrawButton(rt_, ButtonVisual{rReturnLive_, L"Return to live", IconId::Terminal, false, true,
+                                            hoverId_ == kHitReturnLive, pressedId_ == kHitReturnLive});
+    }
+    theme_.DrawRoundedBox(rt_, rConsoleBox_, 10.0f, c.console.d2d, c.line.d2d, 1.0f);
+
+    theme_.DrawTextLine(rt_, logHint_, theme_.BodySmallFont(),
+                        D2D1::RectF(rx, rWell_.bottom + 6.0f, rRightCard_.right - 14.0f, rStatusCard_.top - 4.0f),
+                        c.muted.d2d);
+
+    theme_.DrawRoundedBox(rt_, rStatusCard_, 9.0f, c.field.d2d, c.line.d2d, 1.0f);
+    theme_.DrawIcon(rt_, IconId::Package,
+                    D2D1::RectF(rStatusCard_.left + 10.0f, rStatusCard_.top + 18.0f, rStatusCard_.left + 35.0f, rStatusCard_.top + 43.0f),
+                    c.success.d2d, 1.85f);
+    theme_.DrawTextLine(rt_, statusText_, theme_.BodyBoldFont(),
+                        D2D1::RectF(rStatusCard_.left + 44.0f, rStatusCard_.top + 10.0f, rOpenOutput_.left - 8.0f, rStatusCard_.top + 32.0f),
+                        c.ink.d2d);
+    theme_.DrawTextLine(rt_, detailText_, theme_.BodySmallFont(),
+                        D2D1::RectF(rStatusCard_.left + 44.0f, rStatusCard_.top + 32.0f, rOpenOutput_.left - 8.0f, rStatusCard_.top + 54.0f),
+                        c.muted.d2d);
+    theme_.DrawButton(rt_, ButtonVisual{rOpenOutput_, L"Open output", IconId::External, true, !lastOutput_.empty(),
+                                        hoverId_ == kHitOpenOutput, pressedId_ == kHitOpenOutput});
+
+    if (working) {
+        theme_.DrawRoundedBox(rt_, rProgressBar_, 3.5f, c.line.d2d, D2D1::ColorF(0, 0, 0, 0), 0.0f);
+        float pw = rProgressBar_.right - rProgressBar_.left;
+        float segW = pw * 0.30f;
+        float pos = (pw + segW) * progressPhase_ - segW;
+        D2D1_RECT_F active{
+            std::max(rProgressBar_.left, rProgressBar_.left + pos),
+            rProgressBar_.top,
+            std::min(rProgressBar_.right, rProgressBar_.left + pos + segW),
+            rProgressBar_.bottom
+        };
+        if (active.right > active.left) {
+            theme_.DrawRoundedBox(rt_, active, 3.5f, c.accent.d2d, D2D1::ColorF(0, 0, 0, 0), 0.0f);
+        }
+    }
+
+    backbuffer_.EndAndBlit(targetDc);
+}
+
+void BuilderWindow::ShowPage(NavPage page) {
+    NavPage previous = page_;
+    page_ = page;
+    UpdateChildVisibility();
+    Layout();
+    if (page == NavPage::BuildHistory) {
+        RefreshHistory();
+    } else if (previous == NavPage::BuildHistory && !previewPath_.empty()) {
+        ShowLiveLog();
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::SetTheme(ThemeMode mode) {
+    if (theme_.Mode() == mode) return;
+    theme_.SetTheme(mode);
+    preferences_[L"theme"] = (mode == ThemeMode::Dark) ? L"dark" : L"light";
+    UpdateEditFontsAndColors();
+    PersistPreferences();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::PersistPreferences() {
+    std::wstring err;
+    if (!SavePreferences(preferences_, err)) {
+        AppendLiveLog(L"[ERROR] Could not save preferences: " + err + L"\n");
+    }
+}
+
+void BuilderWindow::UseSource(const std::wstring& path) {
+    suppressSourceEvent_ = true;
+    SetWindowTextW(editSource_, path.c_str());
+    suppressSourceEvent_ = false;
+
+    std::wstring entry = DirExists(path) ? JoinPath(path, L"index.html") : path;
+    std::wstring title = FileExists(entry) ? ExtractHtmlTitle(entry) : L"";
+    if (title.empty()) title = FileStem(path);
+    SetWindowTextW(editName_, title.c_str());
+    SetWindowTextW(editPackage_, DefaultPackage(title).c_str());
+    advanced_.entry.clear();
+    UpdateSourceHint();
+}
+
+void BuilderWindow::UpdateSourceHint() {
+    std::wstring val = Trim(GetCtrlText(editSource_));
+    if (val.empty()) {
+        sourceHint_ = L"Choose a website folder or a single HTML file.";
+    } else if (DirExists(val)) {
+        std::wstring entry = advanced_.entry.empty() ? L"index.html" : advanced_.entry;
+        sourceHint_ = FileExists(JoinPath(val, entry))
+            ? (L"Entry page: " + entry)
+            : L"Choose the entry page under Advanced options.";
+    } else if (FileExists(val)) {
+        std::wstring lower = val;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::towlower);
+        if ((lower.size() >= 5 && lower.compare(lower.size() - 5, 5, L".html") == 0) ||
+            (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, L".htm") == 0)) {
+            sourceHint_ = L"Single HTML file";
+        } else {
+            sourceHint_ = L"Website source was not found.";
+        }
+    } else {
+        sourceHint_ = L"Website source was not found.";
+    }
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::UpdateExportMode() {
+    if (projectOnly_) {
+        SetWindowTextW(editOutput_, buildDir_.c_str());
+        SendMessageW(editOutput_, EM_SETREADONLY, TRUE, 0);
+    } else {
+        SetWindowTextW(editOutput_, JoinPath(outputDir_, L"app.apk").c_str());
+        SendMessageW(editOutput_, EM_SETREADONLY, FALSE, 0);
+    }
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::RefreshTools() {
+    detected_ = DetectTools(preferences_, baseDir_);
+    if (installing_) {
+        toolBadgeText_ = L"Installing Android tools";
+    } else if (detected_.Ready()) {
+        toolBadgeText_ = L"Android tools ready";
+    } else {
+        toolBadgeText_ = L"Android tools need setup";
+    }
+
+    if (detected_.Ready()) {
+        detectedToolsText_ = L"JDK and SDK detected";
+    } else if (detected_.HasJava()) {
+        detectedToolsText_ = L"JDK detected. Android SDK needed.";
+    } else if (detected_.HasSdk()) {
+        detectedToolsText_ = L"SDK detected. JDK needed.";
+    } else {
+        detectedToolsText_ = L"JDK and SDK needed.";
+    }
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::OfferSetup() {
+    if (!running_ && !installing_ && !detected_.Ready()) {
+        statusText_ = L"Android tools need setup";
+        detailText_ = L"Set up Java and the SDK before building an APK.";
+        ShowPage(NavPage::BuildTools);
+    }
+}
+
+void BuilderWindow::RefreshHistory() {
+    std::wstring prevSel = previewPath_;
+    historyEntries_ = ScanBuildHistory(logDir_);
+    selectedHistory_ = -1;
+    historyScroll_ = 0.0f;
+    for (size_t i = 0; i < historyEntries_.size(); ++i) {
+        if (!prevSel.empty() && historyEntries_[i].path == prevSel) {
+            selectedHistory_ = static_cast<int>(i);
+            break;
+        }
+    }
+    historyInfo_ = historyEntries_.empty()
+        ? L"Your build and setup logs will appear here."
+        : L"Select a run to preview its log.";
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::PreviewHistory(size_t index) {
+    if (index >= historyEntries_.size()) return;
+    selectedHistory_ = static_cast<int>(index);
+    const auto& entry = historyEntries_[index];
+    std::wstring content = ReadLogPreview(entry.path);
+    previewPath_ = entry.path;
+    logTitle_ = L"Saved log";
+    logHint_ = entry.filename;
+
+    std::vector<std::wstring> lines;
+    std::wstringstream ss(content);
+    std::wstring line;
+    while (std::getline(ss, line, L'\n')) {
+        lines.push_back(line + L"\n");
+    }
+    ReplaceConsoleLines(lines);
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::ShowLiveLog() {
+    previewPath_.clear();
+    logTitle_ = L"Live output";
+    logHint_ = L"Gradle and setup messages appear here.";
+    std::vector<std::wstring> lines(liveLog_.begin(), liveLog_.end());
+    ReplaceConsoleLines(lines);
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::AppendLiveLog(const std::wstring& text) {
+    liveLog_.push_back(text);
+    while (liveLog_.size() > 4000) liveLog_.pop_front();
+    if (previewPath_.empty()) {
+        AppendConsoleLine(text);
+    }
+}
+
+void BuilderWindow::ReplaceConsoleLines(const std::vector<std::wstring>& lines) {
+    if (!richLog_) return;
+    SendMessageW(richLog_, WM_SETREDRAW, FALSE, 0);
+    SetWindowTextW(richLog_, L"");
+    for (const auto& line : lines) {
+        AppendConsoleLine(line);
+    }
+    SendMessageW(richLog_, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(richLog_, nullptr, TRUE);
+    SendMessageW(richLog_, WM_VSCROLL, SB_BOTTOM, 0);
+}
+
+void BuilderWindow::AppendConsoleLine(const std::wstring& line) {
+    if (!richLog_) return;
+    const Palette& c = theme_.Colors();
+    COLORREF color = c.ink.ref;
+    if (ContainsCi(line, L"BUILD FAILED") || ContainsCi(line, L"[ERROR]") ||
+        line.rfind(L"Could not", 0) == 0 || line.rfind(L"error:", 0) == 0) {
+        color = c.error.ref;
+    } else if (ContainsCi(line, L"BUILD SUCCESSFUL") || ContainsCi(line, L"APK ->") ||
+               ContainsCi(line, L"Android build tools are ready.")) {
+        color = c.success.ref;
+    }
+
+    int len = GetWindowTextLengthW(richLog_);
+    SendMessageW(richLog_, EM_SETSEL, len, len);
+    if (richEditLib_) {
+        CHARFORMAT2W cf{};
+        cf.cbSize = sizeof(cf);
+        cf.dwMask = CFM_COLOR;
+        cf.crTextColor = color;
+        SendMessageW(richLog_, EM_SETCHARFORMAT, SCF_SELECTION, reinterpret_cast<LPARAM>(&cf));
+    }
+    // Convert \n -> \r\n for RichEdit
+    std::wstring crlf;
+    crlf.reserve(line.size() + 4);
+    for (size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == L'\n' && (i == 0 || line[i - 1] != L'\r')) crlf.push_back(L'\r');
+        crlf.push_back(line[i]);
+    }
+    SendMessageW(richLog_, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(crlf.c_str()));
+    SendMessageW(richLog_, WM_VSCROLL, SB_BOTTOM, 0);
+}
+
+void BuilderWindow::StartBuild() {
+    if (running_ || installing_) return;
+    RefreshTools();
+    if (!projectOnly_ && !detected_.Ready()) {
+        ShowPage(NavPage::BuildTools);
+        return;
+    }
+
+    BuildRequest req{};
+    req.baseDir = baseDir_;
+    req.logDir = logDir_;
+    req.source = Trim(GetCtrlText(editSource_));
+    req.name = Trim(GetCtrlText(editName_));
+    req.packageId = Trim(GetCtrlText(editPackage_));
+    req.versionName = Trim(GetCtrlText(editVersion_));
+    req.versionCode = Trim(GetCtrlText(editCode_));
+    req.outputApk = Trim(GetCtrlText(editOutput_));
+    req.advanced = advanced_;
+    req.projectOnly = projectOnly_;
+    req.javaHome = detected_.javaPath;
+    req.androidSdk = detected_.sdkPath;
+
+    auto failCheck = [&](const std::wstring& msg) {
+        statusText_ = L"Check build setup";
+        detailText_ = msg;
+        AppendLiveLog(L"[ERROR] " + msg + L"\n");
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    };
+
+    if (req.source.empty()) { failCheck(L"Choose a website folder or HTML file."); return; }
+    if (req.name.empty() || req.packageId.empty() || req.versionName.empty()) {
+        failCheck(L"Enter an app name, package ID, and version name.");
+        return;
+    }
+    if (!req.projectOnly) {
+        if (req.outputApk.empty()) { failCheck(L"Choose an output path for the APK."); return; }
+        if (req.outputApk.size() < 2 || (req.outputApk[1] != L':' && req.outputApk[0] != L'\\')) {
+            req.outputApk = JoinPath(baseDir_, req.outputApk);
+        }
+    }
+
+    running_ = true;
+    lastOutput_.clear();
+    statusText_ = L"Building";
+    detailText_ = L"Follow progress in the build log.";
+    liveLog_.clear();
+    ShowLiveLog();
+    progressPhase_ = 0.0f;
+    SetTimer(hwnd_, kTimerProgress, 35, nullptr);
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    StartBuildThread(hwnd_, req);
+}
+
+void BuilderWindow::OnBuildDone(const BuildDonePayload& payload) {
+    running_ = false;
+    KillTimer(hwnd_, kTimerProgress);
+    if (!payload.logFile.empty()) lastLog_ = payload.logFile;
+    if (payload.exitCode == 0 && !payload.outputPath.empty() &&
+        (FileExists(payload.outputPath) || DirExists(payload.outputPath))) {
+        statusText_ = payload.projectOnly ? L"Project generated" : L"APK built successfully";
+        detailText_ = payload.outputPath;
+        lastOutput_ = payload.projectOnly ? payload.outputPath : ParentDir(payload.outputPath);
+    } else {
+        statusText_ = L"Build failed";
+        detailText_ = L"Review the build log for the error and its context.";
+    }
+    if (page_ == NavPage::BuildHistory) RefreshHistory();
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::ApplyToolSettings(bool install) {
+    if (install && (running_ || installing_)) return;
+    std::map<std::wstring, std::wstring> next = preferences_;
+    next[L"java"] = Trim(GetCtrlText(editJava_));
+    next[L"sdk"] = Trim(GetCtrlText(editSdk_));
+    std::wstring managed = Trim(GetCtrlText(editManaged_));
+    if (managed.empty()) managed = JoinPath(baseDir_, L".toolchain");
+    next[L"managed_root"] = managed;
+
+    if (install) {
+        DetectedTools check = DetectTools(next, baseDir_);
+        if (!check.Ready() && !check.HasSdk() && !acceptedLicense_) {
+            MessageBoxW(hwnd_, L"Review and accept the Android SDK license to continue.",
+                        L"Android SDK license", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+    }
+
+    std::wstring err;
+    if (!SavePreferences(next, err)) {
+        MessageBoxW(hwnd_, err.c_str(), L"Could not save build tools", MB_OK | MB_ICONERROR);
+        return;
+    }
+    preferences_ = std::move(next);
+    RefreshTools();
+
+    if (detected_.Ready()) {
+        statusText_ = L"Android tools ready";
+        detailText_ = L"Open Project to build your APK.";
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    } else if (install) {
+        installing_ = true;
+        RefreshTools();
+        statusText_ = L"Setting up Android tools";
+        detailText_ = L"Follow setup progress in the build log.";
+        liveLog_.clear();
+        ShowLiveLog();
+        progressPhase_ = 0.0f;
+        SetTimer(hwnd_, kTimerProgress, 35, nullptr);
+        Layout();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+
+        SetupRequest req{};
+        req.baseDir = baseDir_;
+        req.logDir = logDir_;
+        req.destination = preferences_[L"managed_root"];
+        req.javaOverride = preferences_[L"java"];
+        req.sdkOverride = preferences_[L"sdk"];
+        StartSetupThread(hwnd_, req, &licenseSession_);
+    } else {
+        statusText_ = L"Android tools need setup";
+        detailText_ = L"Choose installed tools or download what is missing.";
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void BuilderWindow::OnSetupLicense(SetupLicenseSession* session) {
+    if (!session) return;
+    session->accepted = ShowLicenseDialog(hwnd_, theme_, session->terms);
+    SetEvent(session->responseEvent);
+}
+
+void BuilderWindow::OnSetupDone(const SetupDonePayload& payload) {
+    installing_ = false;
+    KillTimer(hwnd_, kTimerProgress);
+    if (!payload.logFile.empty()) lastLog_ = payload.logFile;
+    if (payload.ok && !payload.javaPath.empty() && !payload.sdkPath.empty()) {
+        preferences_[L"managed_root"] = payload.destination;
+        preferences_[L"java"] = payload.javaPath;
+        preferences_[L"sdk"] = payload.sdkPath;
+        SetWindowTextW(editJava_, payload.javaPath.c_str());
+        SetWindowTextW(editSdk_, payload.sdkPath.c_str());
+        SetWindowTextW(editManaged_, payload.destination.c_str());
+        std::wstring err;
+        if (!SavePreferences(preferences_, err)) {
+            AppendLiveLog(L"[ERROR] Tools installed, but preferences could not be saved: " + err + L"\n");
+        }
+        statusText_ = L"Android tools ready";
+        detailText_ = L"Choose your website and build an APK.";
+    } else {
+        statusText_ = L"Tool setup did not finish";
+        detailText_ = payload.error.empty() ? L"Review the setup log and retry from Build tools." : payload.error;
+    }
+    RefreshTools();
+    if (page_ == NavPage::BuildHistory) RefreshHistory();
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+int BuilderWindow::HitTest(float x, float y) const {
+    for (auto it = hitTargets_.rbegin(); it != hitTargets_.rend(); ++it) {
+        if (x >= it->rect.left && x <= it->rect.right && y >= it->rect.top && y <= it->rect.bottom) {
+            return it->id;
+        }
+    }
+    return kHitNone;
+}
+
+void BuilderWindow::OnClick(int id) {
+    switch (id) {
+        case kHitBrandLink:
+        case kHitFooterLink:
+            OpenExternalUrl(kPortfolioUrl);
+            break;
+        case kHitNavProject: ShowPage(NavPage::Project); break;
+        case kHitNavTools:
+        case kHitBadge:
+            ShowPage(NavPage::BuildTools);
+            break;
+        case kHitNavHistory: ShowPage(NavPage::BuildHistory); break;
+        case kHitNavSettings: ShowPage(NavPage::Settings); break;
+        case kHitSegLight:
+        case kHitSetLight:
+            SetTheme(ThemeMode::Light);
+            break;
+        case kHitSegDark:
+        case kHitSetDark:
+            SetTheme(ThemeMode::Dark);
+            break;
+        case kHitSourceBrowse:
+        case kHitChooseFolder: {
+            std::wstring p;
+            if (BrowseForFolder(hwnd_, L"Choose the built website folder", p)) UseSource(p);
+            break;
+        }
+        case kHitChooseHtml: {
+            std::wstring p;
+            if (BrowseForOpenFile(hwnd_, L"Choose an HTML file", L"HTML files (*.html;*.htm)\0*.html;*.htm\0", p)) {
+                UseSource(p);
+            }
+            break;
+        }
+        case kHitBuildType: {
+            HMENU menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING | (!projectOnly_ ? MF_CHECKED : 0), 1, L"Android APK");
+            AppendMenuW(menu, MF_STRING | (projectOnly_ ? MF_CHECKED : 0), 2, L"Android Studio project");
+            POINT pt{Px(rBuildTypeDrop_.left), Px(rBuildTypeDrop_.bottom)};
+            ClientToScreen(hwnd_, &pt);
+            int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+            DestroyMenu(menu);
+            if (cmd == 1 || cmd == 2) {
+                projectOnly_ = (cmd == 2);
+                UpdateExportMode();
+            }
+            break;
+        }
+        case kHitAdvanced:
+            if (ShowAdvancedDialog(hwnd_, theme_, advanced_)) {
+                UpdateSourceHint();
+            }
+            break;
+        case kHitOutputBrowse: {
+            std::wstring p;
+            if (BrowseForSaveFile(hwnd_, L"Choose the APK output file", L"Android APK (*.apk)\0*.apk\0",
+                                  L"apk", GetCtrlText(editOutput_), p)) {
+                SetWindowTextW(editOutput_, p.c_str());
+            }
+            break;
+        }
+        case kHitBuildBtn:
+            StartBuild();
+            break;
+        case kHitJavaBrowse: {
+            std::wstring p;
+            if (BrowseForFolder(hwnd_, L"Existing JDK folder", p)) SetWindowTextW(editJava_, p.c_str());
+            break;
+        }
+        case kHitSdkBrowse: {
+            std::wstring p;
+            if (BrowseForFolder(hwnd_, L"Existing Android SDK folder", p)) SetWindowTextW(editSdk_, p.c_str());
+            break;
+        }
+        case kHitManagedBrowse: {
+            std::wstring p;
+            if (BrowseForFolder(hwnd_, L"Download missing tools to", p)) SetWindowTextW(editManaged_, p.c_str());
+            break;
+        }
+        case kHitReadLicense:
+            OpenExternalUrl(kAndroidLicenseUrl);
+            break;
+        case kHitAcceptLicense:
+            acceptedLicense_ = !acceptedLicense_;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
+        case kHitDownloadTools:
+            ApplyToolSettings(true);
+            break;
+        case kHitUsePaths:
+            ApplyToolSettings(false);
+            break;
+        case kHitHistoryRefresh:
+            RefreshHistory();
+            break;
+        case kHitHistoryFolder: {
+            std::wstring err;
+            if (!OpenShellPath(logDir_, err)) MessageBoxW(hwnd_, err.c_str(), L"Open logs folder", MB_OK | MB_ICONERROR);
+            break;
+        }
+        case kHitSetLowMem:
+            advanced_.lowMemory = !advanced_.lowMemory;
+            preferences_[L"low_memory"] = advanced_.lowMemory ? L"on" : L"off";
+            PersistPreferences();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
+        case kHitOpenLog: {
+            std::wstring target = !previewPath_.empty() ? previewPath_ : lastLog_;
+            std::wstring err;
+            if (!target.empty() && !OpenShellPath(target, err)) {
+                MessageBoxW(hwnd_, err.c_str(), L"Could not open file", MB_OK | MB_ICONERROR);
+            }
+            break;
+        }
+        case kHitCopyLog: {
+            std::wstring text = GetCtrlText(richLog_);
+            if (!text.empty() && CopyTextToClipboard(hwnd_, text)) {
+                logHint_ = L"Copied output to the clipboard.";
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            break;
+        }
+        case kHitReturnLive:
+            ShowLiveLog();
+            break;
+        case kHitOpenOutput: {
+            std::wstring err;
+            if (!lastOutput_.empty() && !OpenShellPath(lastOutput_, err)) {
+                MessageBoxW(hwnd_, err.c_str(), L"Could not open output", MB_OK | MB_ICONERROR);
+            }
+            break;
+        }
+    }
+}
+
+bool BuilderWindow::HandleAccelerator(const MSG& msg) {
+    if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && (GetKeyState(VK_CONTROL) & 0x8000)) {
+        ShowPage(NavPage::Project);
+        StartBuild();
+        return true;
+    }
+    return false;
+}
+
+LRESULT CALLBACK BuilderWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* self = reinterpret_cast<BuilderWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_CREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        self = reinterpret_cast<BuilderWindow*>(cs->lpCreateParams);
+        self->hwnd_ = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    }
+    if (self) return self->HandleMessage(msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT BuilderWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE:
+            dpi_ = GetDpiForWindow(hwnd_);
+            CreateChildControls();
+            Layout();
+            return 0;
+
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            mmi->ptMinTrackSize.x = Px(980.0f);
+            mmi->ptMinTrackSize.y = Px(675.0f);
+            return 0;
+        }
+
+        case WM_DPICHANGED: {
+            dpi_ = HIWORD(wParam);
+            const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+            SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
+                         suggested->right - suggested->left, suggested->bottom - suggested->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            UpdateEditFontsAndColors();
+            Layout();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+
+        case WM_SIZE:
+            Layout();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORSTATIC: {
+            HWND target = reinterpret_cast<HWND>(lParam);
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            const Palette& c = theme_.Colors();
+            if (target == richLog_) {
+                SetTextColor(hdc, c.ink.ref);
+                SetBkColor(hdc, c.console.ref);
+                return reinterpret_cast<LRESULT>(consoleBrush_);
+            }
+            SetTextColor(hdc, c.ink.ref);
+            SetBkColor(hdc, c.field.ref);
+            return reinterpret_cast<LRESULT>(fieldBrush_);
+        }
+
+        case WM_COMMAND:
+            if (reinterpret_cast<HWND>(lParam) == editSource_ && HIWORD(wParam) == EN_CHANGE && !suppressSourceEvent_) {
+                UpdateSourceHint();
+            } else if (HIWORD(wParam) == EN_SETFOCUS || HIWORD(wParam) == EN_KILLFOCUS) {
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            break;
+
+        case WM_MOUSEMOVE: {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+            TrackMouseEvent(&tme);
+            float x = DipsX(static_cast<short>(LOWORD(lParam)));
+            float y = DipsX(static_cast<short>(HIWORD(lParam)));
+            int hit = HitTest(x, y);
+            if (hit != hoverId_) {
+                hoverId_ = hit;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+        }
+
+        case WM_MOUSELEAVE:
+            if (hoverId_ != 0) {
+                hoverId_ = 0;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+
+        case WM_SETCURSOR:
+            if (LOWORD(lParam) == HTCLIENT && hoverId_ != 0) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            break;
+
+        case WM_LBUTTONDOWN: {
+            float x = DipsX(static_cast<short>(LOWORD(lParam)));
+            float y = DipsX(static_cast<short>(HIWORD(lParam)));
+            pressedId_ = HitTest(x, y);
+            if (pressedId_ == kHitHistoryTable && page_ == NavPage::BuildHistory) {
+                float bodyTop = rHistoryTable_.top + kHistoryHeaderH;
+                if (y >= bodyTop) {
+                    int idx = static_cast<int>((y - bodyTop + historyScroll_) / kHistoryRowH);
+                    if (idx >= 0 && idx < static_cast<int>(historyEntries_.size())) {
+                        PreviewHistory(static_cast<size_t>(idx));
+                    }
+                }
+            }
+            SetFocus(hwnd_);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+
+        case WM_LBUTTONUP: {
+            float x = DipsX(static_cast<short>(LOWORD(lParam)));
+            float y = DipsX(static_cast<short>(HIWORD(lParam)));
+            int hit = HitTest(x, y);
+            int down = pressedId_;
+            pressedId_ = 0;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            if (hit != 0 && hit == down && hit != kHitHistoryTable) {
+                OnClick(hit);
+            }
+            return 0;
+        }
+
+        case WM_MOUSEWHEEL: {
+            if (page_ == NavPage::BuildHistory && !historyEntries_.empty()) {
+                POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+                ScreenToClient(hwnd_, &pt);
+                float x = DipsX(pt.x);
+                float y = DipsX(pt.y);
+                if (x >= rHistoryTable_.left && x <= rHistoryTable_.right &&
+                    y >= rHistoryTable_.top && y <= rHistoryTable_.bottom) {
+                    int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                    float maxScroll = std::max(0.0f, historyEntries_.size() * kHistoryRowH -
+                                                     ((rHistoryTable_.bottom - rHistoryTable_.top) - kHistoryHeaderH));
+                    historyScroll_ = std::clamp(historyScroll_ - (delta / 120.0f) * kHistoryRowH, 0.0f, maxScroll);
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                    return 0;
+                }
+            }
+            break;
+        }
+
+        case WM_DROPFILES: {
+            HDROP drop = reinterpret_cast<HDROP>(wParam);
+            wchar_t pathBuf[MAX_PATH * 2]{};
+            if (DragQueryFileW(drop, 0, pathBuf, _countof(pathBuf)) > 0) {
+                UseSource(pathBuf);
+                ShowPage(NavPage::Project);
+            }
+            DragFinish(drop);
+            return 0;
+        }
+
+        case WM_TIMER:
+            if (wParam == kTimerOfferSetup) {
+                KillTimer(hwnd_, kTimerOfferSetup);
+                OfferSetup();
+                return 0;
+            }
+            if (wParam == kTimerProgress) {
+                progressPhase_ += 0.025f;
+                if (progressPhase_ > 1.0f) progressPhase_ = 0.0f;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return 0;
+            }
+            break;
+
+        case WM_APP_LOG_LINE: {
+            auto* line = reinterpret_cast<std::wstring*>(lParam);
+            if (line) {
+                AppendLiveLog(*line);
+                delete line;
+            }
+            return 0;
+        }
+
+        case WM_APP_BUILD_DONE: {
+            auto* payload = reinterpret_cast<BuildDonePayload*>(lParam);
+            if (payload) {
+                OnBuildDone(*payload);
+                delete payload;
+            }
+            return 0;
+        }
+
+        case WM_APP_SETUP_LICENSE: {
+            auto* sess = reinterpret_cast<SetupLicenseSession*>(lParam);
+            OnSetupLicense(sess);
+            return 0;
+        }
+
+        case WM_APP_SETUP_DONE: {
+            auto* payload = reinterpret_cast<SetupDonePayload*>(lParam);
+            if (payload) {
+                OnSetupDone(*payload);
+                delete payload;
+            }
+            return 0;
+        }
+
+        case WM_APP_HERO_READY: {
+            auto* buf = reinterpret_cast<HeroPixelBuffer*>(lParam);
+            if (buf) {
+                RECT rc{};
+                GetClientRect(hwnd_, &rc);
+                ID2D1DCRenderTarget* rt = backbuffer_.RenderTarget();
+                if (!rt) {
+                    rt = backbuffer_.Begin(theme_.D2DFactory(), std::max<int>(1, rc.right),
+                                           std::max<int>(1, rc.bottom), dpi_);
+                    if (rt) backbuffer_.EndAndBlit(nullptr);
+                    rt = backbuffer_.RenderTarget();
+                }
+                if (rt) {
+                    if (heroBitmap_) { heroBitmap_->Release(); heroBitmap_ = nullptr; }
+                    D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                    rt->CreateBitmap(D2D1::SizeU(buf->width, buf->height), buf->bgra.data(), buf->width * 4,
+                                     props, &heroBitmap_);
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+                delete buf;
+            }
+            return 0;
+        }
+
+        case WM_CLOSE:
+            if (running_ || installing_) {
+                MessageBoxW(hwnd_, L"Keep this window open until the build or setup finishes.",
+                            L"Work in progress", MB_OK | MB_ICONINFORMATION);
+                return 0;
+            }
+            DestroyWindow(hwnd_);
+            return 0;
+
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd_, &ps);
+            Paint(hdc);
+            EndPaint(hwnd_, &ps);
+            return 0;
+        }
+
+        case WM_ERASEBKGND:
+            return 1;
+    }
+    return DefWindowProcW(hwnd_, msg, wParam, lParam);
+}
+
+} // namespace san

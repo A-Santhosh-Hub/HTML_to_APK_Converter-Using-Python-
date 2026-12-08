@@ -1,9 +1,13 @@
 @echo off
 setlocal
 if "%~1"=="" (
+    if exist "%~dp0HtmlToApkBuilder.exe" (
+        start "" "%~dp0HtmlToApkBuilder.exe"
+        exit /b 0
+    )
     where pythonw >nul 2>nul
     if errorlevel 1 (
-        echo Windows desktop mode needs Python 3.10 or later with Tkinter installed.
+        echo Windows desktop mode needs HtmlToApkBuilder.exe or Python 3.10+ with Tkinter installed.
         pause
         exit /b 1
     )

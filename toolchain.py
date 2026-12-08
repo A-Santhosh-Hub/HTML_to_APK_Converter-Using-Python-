@@ -334,3 +334,55 @@ def install_missing_tools(root: Path, existing: Tools, report, ask) -> Tools:
             java = existing.java or install_java(root, staging, report)
             sdk = existing.sdk or managed_sdk(root, staging, java, report, ask)
             return Tools(java, sdk)
+
+
+def _desktop_setup_main(argv: list[str] | None = None) -> int:
+    """Line-oriented CLI bridge used by the native desktop front end."""
+    import argparse
+    import base64
+
+    parser = argparse.ArgumentParser(description="Provision JDK 17 and Android SDK tools.")
+    parser.add_argument("--desktop-setup", action="store_true", required=True)
+    parser.add_argument("--destination", type=Path, default=DEFAULT_MANAGED_ROOT)
+    parser.add_argument("--java", default="")
+    parser.add_argument("--sdk", default="")
+    args = parser.parse_args(argv)
+
+    def report(line: str) -> None:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+    def ask(license_text: str) -> bool:
+        encoded = base64.b64encode(license_text.encode("utf-8")).decode("ascii")
+        sys.stdout.write(f"__SDK_LICENSE_B64__:{encoded}\n")
+        sys.stdout.flush()
+        response = sys.stdin.readline()
+        return response.strip().lower() in {"y", "yes", "true", "1"}
+
+    prefs = {"managed_root": str(args.destination), "java": args.java, "sdk": args.sdk}
+    existing = detect_tools(prefs)
+    try:
+        report(f"Tool installation location: {args.destination}\n")
+        tools = install_missing_tools(args.destination, existing, report, ask)
+        report("Android build tools are ready.\n")
+        payload = {"ok": True, "java": str(tools.java), "sdk": str(tools.sdk), "error": ""}
+        sys.stdout.write("__SETUP_RESULT__:" + json.dumps(payload) + "\n")
+        sys.stdout.flush()
+        return 0
+    except (OSError, ValueError, SetupDeclined) as error:
+        report(f"[ERROR] {error}\n")
+        payload = {"ok": False, "cancelled": isinstance(error, SetupDeclined), "error": str(error)}
+        sys.stdout.write("__SETUP_RESULT__:" + json.dumps(payload) + "\n")
+        sys.stdout.flush()
+        return 1
+    except Exception as error:
+        message = f"Setup failed: {error}"
+        report(f"[ERROR] {message}\n")
+        payload = {"ok": False, "cancelled": False, "error": message}
+        sys.stdout.write("__SETUP_RESULT__:" + json.dumps(payload) + "\n")
+        sys.stdout.flush()
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(_desktop_setup_main())

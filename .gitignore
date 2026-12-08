@@ -5,3 +5,8 @@ __pycache__/
 *.py[cod]
 .venv/
 /.toolchain/
+/native_ui/build/
+*.obj
+*.pdb
+*.res
+*.ilk

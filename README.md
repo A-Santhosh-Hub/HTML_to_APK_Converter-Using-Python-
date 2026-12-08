@@ -6,7 +6,7 @@ Turn a static website or a single HTML file into an installable Android debug AP
 
 ## Open the desktop app
 
-1. On Windows, double-click `Open Converter.vbs` in File Explorer. It opens the Python desktop window through Windows Script Host. On macOS or Linux, run `python3 desktop.py`.
+1. On Windows, double-click `HtmlToApkBuilder.exe`, `Open Converter.vbs`, or `run_converter.bat` in File Explorer to launch the native Windows C++ desktop UI (`native_ui/`). On macOS or Linux, run `python3 desktop.py`. To rebuild `HtmlToApkBuilder.exe` from source on Windows with Visual Studio C++ Build Tools, run `native_ui\build_native.bat`.
 2. Choose a built website folder or a single HTML file. Review the app name, package ID, version, and output location.
 3. Click **Build APK** or press Ctrl+Enter and follow the live output in **Build output**. When the APK is ready, click **Open output** to find it. **Open log file** opens the complete log, including Gradle output and errors.
 
