@@ -35,6 +35,7 @@ VERSION_NAME = "1.0"
 MIN_SDK      = 24
 TARGET_SDK   = 34
 COMPILE_SDK  = 34
+BUILD_TOOLS  = "34.0.0"
 
 BUILDER_VERSION = "5.1"
 
@@ -78,6 +79,7 @@ class AppOptions:
     spa: bool = False
     icon: Path | None = None
     permissions: frozenset[str] = frozenset()
+    low_memory: bool = False
 
 
 BANNER = f"""
@@ -481,6 +483,7 @@ def gen_build_gradle(pkg: str, version_name: str = VERSION_NAME, version_code: i
         "",
         "android {",
         "    compileSdk " + str(COMPILE_SDK),
+        "    buildToolsVersion " + groovy_string(BUILD_TOOLS),
         "    namespace '" + pkg + "'",
         "",
         "    defaultConfig {",
@@ -624,9 +627,12 @@ def gen_proguard() -> str:
     )
 
 
-def gen_gradle_properties() -> str:
+def gen_gradle_properties(low_memory: bool = False) -> str:
+    memory = "1024m" if low_memory else "2048m"
+    workers = "org.gradle.workers.max=1\n" if low_memory else ""
     return (
-        'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\n'
+        f"org.gradle.jvmargs=-Xmx{memory} -Dfile.encoding=UTF-8\n"
+        + workers +
         'android.useAndroidX=true\n'
         'android.enableJetifier=true\n'
     )
@@ -778,7 +784,7 @@ def write_android_project(proj: Path, web: WebProject, options: AppOptions) -> N
     w(proj / "app/build.gradle",          gen_build_gradle(pkg, options.version_name, options.version_code))
     w(proj / "settings.gradle",           gen_settings_gradle(options.name))
     w(proj / "build.gradle",              gen_root_build_gradle())
-    w(proj / "gradle.properties",         gen_gradle_properties())
+    w(proj / "gradle.properties",         gen_gradle_properties(options.low_memory))
     w(proj / "app/proguard-rules.pro",    gen_proguard())
     w(proj / "gradle/wrapper/gradle-wrapper.properties", gen_gradle_wrapper_props())
 
@@ -1039,15 +1045,17 @@ def build_parser() -> argparse.ArgumentParser:
                         help="auto (default), none, or comma-separated camera,microphone,location")
     parser.add_argument("--offline", action="store_true", help="omit the app's Internet permission")
     parser.add_argument("--spa", action="store_true", help="serve the entry page for client-side navigation routes")
+    parser.add_argument("--low-memory", action="store_true", help="use a 1 GiB Gradle heap and one worker")
     parser.add_argument("--project-only", action="store_true", help="generate the Android Studio project without compiling")
     parser.add_argument("--interactive", action="store_true", help="open the setup wizard")
     return parser
 
 
 @contextmanager
-def build_lock():
+def build_lock(path: Path | None = None):
     # OS locks are released even when the converter exits unexpectedly.
-    with (LOG_DIR / ".build.lock").open("a+b") as lock:
+    lock_path = path if path is not None else LOG_DIR / ".build.lock"
+    with lock_path.open("a+b") as lock:
         if platform.system() == "Windows":
             import msvcrt
 
@@ -1107,6 +1115,7 @@ def main(argv: list[str] | None = None) -> int:
             spa=args.spa,
             icon=icon,
             permissions=detected_permissions if args.permissions is None else args.permissions,
+            low_memory=args.low_memory,
         )
         features = analyze_html(web.root / web.entry)
         with build_lock():

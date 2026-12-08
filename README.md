@@ -18,11 +18,19 @@ The desktop app uses Tkinter, which comes with the standard Windows Python insta
 
 Detailed desktop logs are saved as `logs/desktop_*.log` after successful and failed builds. Build-tool preferences are saved in your local user configuration folder.
 
-APK builds require JDK 17, Android SDK Platform 34, and Build Tools 34.0.0. Set `JAVA_HOME` or `ANDROID_HOME` if you use the command line and the tools live outside the default locations. Gradle downloads dependencies on the first build.
+## Install the Android tools from the app
+
+Android Studio is optional. When Java or the Android SDK is missing, the desktop app opens **Set up Android build tools**. Choose a location for the downloads, review the SDK license, then click **Download missing tools**. The Android SDK Manager may show a package license for you to review separately.
+
+The installer uses Google's Android command-line tools to install Platform 34 and Build Tools 34.0.0. It installs a portable Eclipse Temurin JDK 17 if a compatible JDK is missing. Automatic setup supports Windows x64, Linux x64, and Intel and Apple silicon Macs. The build tools window also accepts paths to existing installations.
+
+The default install folder is `.toolchain/` inside the project. The converter remembers the selected location and reuses tools that are already installed. The status turns green when the required Java and SDK files are present. Downloads and setup errors appear in **Build log** and are saved as `logs/desktop_setup_*.log`.
+
+The first setup and first APK build need internet access and free disk space for the downloads and caches. The desktop app defaults to one Gradle worker and a 1 GiB Gradle heap. For larger projects, turn off **Use less memory when building** under **Advanced options**. Each build uses the selected tools without changing your system environment.
 
 ## Build from the terminal
 
-Put your website in `input_project/` with `index.html` as its start page. Run `run_converter.bat --interactive` on Windows or `bash run_converter.sh` on macOS or Linux to open the terminal wizard. The default APK is `output/app.apk`. Install it on a connected device with `adb install output/app.apk`.
+Put your website in `input_project/` with `index.html` as its start page. Run `run_converter.bat --interactive` on Windows or `bash run_converter.sh` on macOS or Linux to open the terminal wizard. Set `JAVA_HOME` and `ANDROID_HOME` when using a custom JDK or SDK location. The default APK is `output/app.apk`. Install it on a connected device with `adb install output/app.apk`.
 
 
 ## Build without prompts
@@ -44,6 +52,7 @@ Use `--interactive` with your options to open the wizard. On Linux and macOS, us
 | `--offline` | Remove the app's Internet permission. Bundle dependencies locally for an offline build. |
 | `--icon PATH` | Use a square PNG launcher icon, up to 1024 x 1024 pixels. |
 | `--orientation MODE` | Use `auto`, `portrait`, or `landscape`. The default is `auto`. |
+| `--low-memory` | Use a 1 GiB Gradle heap and a single worker. |
 | `--project-only` | Generate `build/android_project/` without compiling an APK. Open that folder in Android Studio. |
 | `--help` | Show the complete list of command-line options. |
 
@@ -86,6 +95,6 @@ python converter.py --input examples/device-access --package com.example.devicea
 
 ## Troubleshooting
 
-- If the SDK is missing, install Platform 34 and Build Tools 34.0.0 in Android Studio's SDK Manager. You can also generate the Android Studio project with `--project-only`.
+- If build tools are missing, open **Build tools** and check the selected Java and SDK locations. Project-only exports work without these tools.
 - If a page or asset is missing, check the start page, filename case, and the packaged files under `build/android_project/app/src/main/assets/site/`.
 - If Gradle fails, open the log in `logs/` and check `JAVA_HOME`. The generated Android project remains available under `build/android_project/`.

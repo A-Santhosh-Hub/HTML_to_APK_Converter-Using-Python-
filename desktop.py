@@ -5,11 +5,11 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
-import re
-import shutil
 import subprocess
 import sys
+import tempfile
 from threading import Thread
+import webbrowser
 
 
 def startup_error(message: str) -> None:
@@ -28,8 +28,12 @@ except ImportError:
     startup_error("Python needs Tcl/Tk support to open the desktop app. See the README.")
 
 from converter import (
-    BASE_DIR, BUILD_DIR, COMPILE_SDK, INPUT_DIR, LOG_DIR, OUTPUT_DIR,
+    BASE_DIR, BUILD_DIR, BUILD_TOOLS, COMPILE_SDK, INPUT_DIR, LOG_DIR, OUTPUT_DIR,
     default_package, extract_title_from_html,
+)
+from toolchain import (
+    ANDROID_LICENSE_URL, DEFAULT_MANAGED_ROOT, SDK_ARCHIVES, SetupDeclined,
+    detect_tools, find_java, find_sdk, host_key, install_missing_tools,
 )
 
 
@@ -64,52 +68,49 @@ def open_path(path: Path) -> None:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
 
 
-def jdk_version(path: Path) -> int | None:
-    suffix = ".exe" if sys.platform == "win32" else ""
-    if not all((path / "bin" / (binary + suffix)).is_file() for binary in ("java", "javac")):
-        return None
+def save_preferences(settings: dict) -> None:
+    PREFS.parent.mkdir(parents=True, exist_ok=True)
+    saved = None
     try:
-        match = re.search(r'^JAVA_VERSION="(\d+)', (path / "release").read_text(encoding="utf-8"), re.M)
-    except (OSError, UnicodeError):
-        return None
-    return int(match[1]) if match else None
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=PREFS.parent,
+                                         delete=False) as stream:
+            saved = Path(stream.name)
+            json.dump(settings, stream, indent=2)
+        saved.replace(PREFS)
+    finally:
+        if saved is not None:
+            saved.unlink(missing_ok=True)
 
 
-def find_java() -> Path | None:
-    candidates = []
-    if os.environ.get("JAVA_HOME"):
-        candidates.append(Path(os.environ["JAVA_HOME"]))
-    compiler = shutil.which("javac")
-    if compiler:
-        candidates.append(Path(compiler).resolve().parent.parent)
-    if sys.platform == "win32":
-        for variable, directories in (
-            ("ProgramFiles", ("Java", "Eclipse Adoptium", "Microsoft", "Zulu")),
-            ("LOCALAPPDATA", ("Programs/Eclipse Adoptium", "Programs/Microsoft", "Programs/Java")),
-        ):
-            if os.environ.get(variable):
-                for directory in directories:
-                    candidates.extend(sorted((Path(os.environ[variable]) / directory).glob("jdk*"), reverse=True))
-        if os.environ.get("ProgramFiles"):
-            candidates.append(Path(os.environ["ProgramFiles"]) / "Android/Android Studio/jbr")
-    for candidate in candidates:
-        if jdk_version(candidate) in (17, 18, 19):
-            return candidate
-    return None
+def run_setup(destination, tools, messages, answers) -> None:
+    log_file = LOG_DIR / f"desktop_setup_{datetime.now():%Y%m%d_%H%M%S_%f}.log"
+    working_tools = None
+    message = ""
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with log_file.open("w", encoding="utf-8", buffering=1) as log:
+            def report(line):
+                log.write(line)
+                messages.put(("line", line))
 
+            def ask(license_text):
+                messages.put(("license", license_text))
+                return answers.get()
 
-def find_android_sdk() -> Path | None:
-    # Check the platform as well as the SDK root so a partial install does not hide a complete one.
-    candidates = [Path(os.environ[key]) for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT") if os.environ.get(key)]
-    if os.environ.get("LOCALAPPDATA"):
-        candidates.append(Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk")
-    candidates.extend((Path.home() / "Android/Sdk", Path.home() / "Library/Android/sdk",
-                       Path("/opt/android-sdk"), Path("/usr/local/android-sdk")))
-    return next((path for path in candidates if has_android_platform(path)), None)
-
-
-def has_android_platform(path: Path) -> bool:
-    return (path / "platforms" / f"android-{COMPILE_SDK}" / "android.jar").is_file()
+            try:
+                report(f"Tool installation location: {destination}\n")
+                working_tools = install_missing_tools(destination, tools, report, ask)
+                report("Android build tools are ready.\n")
+            except (OSError, ValueError, SetupDeclined) as error:
+                message = str(error)
+                report(f"[ERROR] {message}\n")
+            except Exception as error:
+                message = f"Setup failed: {error}"
+                report(f"[ERROR] {message}\n")
+    except OSError as error:
+        message = str(error)
+        messages.put(("line", f"[ERROR] {message}\n"))
+    messages.put(("setup_done", (destination, working_tools, log_file if log_file.is_file() else None, message)))
 
 
 def run_build(arguments: list[str], env: dict, messages: Queue) -> None:
@@ -156,6 +157,9 @@ class BuilderWindow:
         self.preferences = read_preferences()
         self.messages = Queue()
         self.running = False
+        self.installing = False
+        self.license_answers = Queue()
+        self.tool_status = tk.StringVar()
         self.last_log = max(LOG_DIR.glob("desktop_*.log"), default=None)
         self.last_output = None
         self.pending_output = None
@@ -171,7 +175,7 @@ class BuilderWindow:
         }
         self.project_location = tk.StringVar(value=str(BUILD_DIR))
         self.advanced = {"entry": "", "icon": "", "orientation": "auto", "permissions": "auto",
-                         "offline": False, "spa": False}
+                         "offline": False, "spa": False, "low-memory": True}
         self.status = tk.StringVar(value="Ready to build")
         self.detail = tk.StringVar(value="Choose a website folder or a single HTML file.")
         self.root.title(TITLE)
@@ -182,6 +186,8 @@ class BuilderWindow:
         self.style_widgets()
         self.create_layout()
         self.use_source(str(INPUT_DIR))
+        self.refresh_tools()
+        self.root.after(400, self.offer_setup)
         self.root.after(80, self.poll_messages)
 
     def style_widgets(self) -> None:
@@ -210,10 +216,16 @@ class BuilderWindow:
     def create_layout(self) -> None:
         header = tk.Frame(self.root, bg=LOG_BG, padx=26, pady=20)
         header.pack(fill="x")
-        tk.Label(header, text=TITLE, bg=LOG_BG, fg="white", font=("TkDefaultFont", 22, "bold")
+        heading = tk.Frame(header, bg=LOG_BG)
+        heading.pack(side="left")
+        tk.Label(heading, text=TITLE, bg=LOG_BG, fg="white", font=("TkDefaultFont", 22, "bold")
                  ).pack(anchor="w")
-        tk.Label(header, text="Package a website as an Android app", bg=LOG_BG, fg="#acc4e5",
+        tk.Label(heading, text="Package a website as an Android app", bg=LOG_BG, fg="#acc4e5",
                  font=("TkDefaultFont", 10)).pack(anchor="w", pady=(5, 0))
+        self.tool_badge = tk.Label(header, textvariable=self.tool_status, bg="#20334e", fg="#dce8f7",
+                                   padx=11, pady=6, font=("TkDefaultFont", 10, "bold"))
+        self.tool_badge.pack(side="right")
+
 
         content = ttk.Frame(self.root, style="Outer.TFrame", padding=(21, 18))
         content.pack(fill="both", expand=True)
@@ -384,42 +396,175 @@ class BuilderWindow:
                         ).grid(row=9, column=0, sticky="w")
         ttk.Checkbutton(frame, text="Enable single-page app routing", variable=staged["spa"]
                         ).grid(row=10, column=0, sticky="w", pady=(4, 10))
+        ttk.Checkbutton(frame, text="Use less memory when building", variable=staged["low-memory"]
+                        ).grid(row=11, column=0, sticky="w", pady=(0, 10))
         def apply():
             self.advanced.update({key: value.get() for key, value in staged.items()})
             window.destroy()
         ttk.Button(frame, text="Apply", style="Accent.TButton", command=apply
-                   ).grid(row=11, column=0, columnspan=2, sticky="e")
+                   ).grid(row=12, column=0, columnspan=2, sticky="e")
+
+    def refresh_tools(self):
+        tools = detect_tools(self.preferences)
+        if self.installing:
+            self.tool_status.set("Installing Android tools")
+            self.tool_badge.configure(bg="#20334e", fg="#dce8f7")
+        elif tools.ready:
+            self.tool_status.set("Android tools ready")
+            self.tool_badge.configure(bg="#123d36", fg="#8cf0c6")
+        else:
+            self.tool_status.set("Android tools need setup")
+            self.tool_badge.configure(bg="#493528", fg="#ffd7a1")
+        return tools
+
+    def offer_setup(self) -> None:
+        if not self.running and not self.installing and self.root.grab_current() is None:
+            if not self.refresh_tools().ready:
+                self.status.set("Android tools need setup")
+                self.detail.set("Open Build tools to download the tools or select an existing installation.")
+                self.tools_dialog()
 
     def tools_dialog(self) -> None:
-        window, frame = self.dialog("Build tools")
-        ttk.Label(frame, text="Leave a field empty to use automatic detection.", style="Muted.TLabel"
-                  ).grid(row=0, column=0, columnspan=2, sticky="w")
+        if self.installing:
+            self.detail.set("Follow setup progress in the build log.")
+            return
+        window, frame = self.dialog("Set up Android build tools")
+        tools = self.refresh_tools()
+        ttk.Label(frame, text="Android build tool setup",
+                  style="Heading.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(frame, text=f"SDK Platform {COMPILE_SDK} and Build Tools {BUILD_TOOLS} are required.",
+                  style="Muted.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(3, 0))
         fields = {}
-        for row, (key, label, suggestion) in enumerate((("java", "JDK folder (JDK 17 recommended)", find_java()),
-                                                      ("sdk", f"Android SDK folder (Platform {COMPILE_SDK})", find_android_sdk()))):
-            field = tk.StringVar(value=self.preferences.get(key, ""))
+        managed_root = self.preferences.get("managed_root") or str(DEFAULT_MANAGED_ROOT)
+
+        def path_field(key, label, value, hint, row):
+            field = tk.StringVar(value=value)
             fields[key] = field
-            ttk.Label(frame, text=label).grid(row=row * 3 + 1, column=0, sticky="w", pady=(9, 2))
-            ttk.Entry(frame, textvariable=field).grid(row=row * 3 + 2, column=0, sticky="ew")
-            def browse(value=field, title=label):
-                selected = filedialog.askdirectory(parent=window, title=title)
-                if selected:
-                    value.set(selected)
-            ttk.Button(frame, text="Browse", command=browse).grid(row=row * 3 + 2, column=1, padx=(6, 0))
-            ttk.Label(frame, text="Detected " + suggestion.name if suggestion else "Automatic detection found no match.",
-                      style="Muted.TLabel").grid(row=row * 3 + 3, column=0, sticky="w", pady=(3, 0))
-        def apply():
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=(10, 2))
+            ttk.Entry(frame, textvariable=field).grid(row=row + 1, column=0, sticky="ew")
+
+            def browse():
+                path = filedialog.askdirectory(parent=window, title=label)
+                if path:
+                    field.set(path)
+
+            ttk.Button(frame, text="Browse", command=browse).grid(row=row + 1, column=1, padx=(6, 0))
+            ttk.Label(frame, text=hint, style="Muted.TLabel", wraplength=475
+                      ).grid(row=row + 2, column=0, sticky="w", pady=(3, 0))
+
+        root = Path(managed_root).expanduser()
+        discovered_java, discovered_sdk = find_java(root), find_sdk(root)
+        java_hint = f"Detected {discovered_java.name}." if discovered_java else "JDK will be installed if needed."
+        sdk_hint = "An Android SDK is available." if discovered_sdk else "Android SDK needs setup."
+        if self.preferences.get("java") and tools.java is None:
+            java_hint = "The selected folder does not contain a compatible JDK."
+        if self.preferences.get("sdk") and tools.sdk is None:
+            sdk_hint = "The selected SDK is missing the required platform or build tools."
+        path_field("java", "Existing JDK folder", self.preferences.get("java", ""), java_hint, 2)
+        path_field("sdk", "Existing Android SDK folder", self.preferences.get("sdk", ""), sdk_hint, 5)
+        path_field("managed_root", "Install missing tools here", managed_root,
+                   "The first setup downloads the tools. Later builds reuse them.", 8)
+
+        def apply(install):
             new = {key: value.get().strip() for key, value in fields.items()}
-            try:
-                PREFS.parent.mkdir(parents=True, exist_ok=True)
-                PREFS.write_text(json.dumps(new, indent=2), encoding="utf-8")
-            except OSError as error:
-                messagebox.showerror("Could not save build tools", str(error), parent=window)
-                return
-            self.preferences = new
+            new["managed_root"] = str(Path(new["managed_root"] or DEFAULT_MANAGED_ROOT).expanduser().resolve())
+            if install:
+                available = detect_tools(new)
+                if available.ready:
+                    self.save_tool_settings(new, window)
+                    return
+                if available.sdk is None and not accepted.get():
+                    messagebox.showinfo("Android SDK license", "Review and accept the Android SDK license to continue.",
+                                        parent=window)
+                    return
+                if not self.save_tool_settings(new, window):
+                    return
+                self.start_setup(Path(new["managed_root"]), available)
+            else:
+                self.save_tool_settings(new, window)
+
+        accepted = tk.BooleanVar(value=False)
+        ttk.Button(frame, text="Read Android SDK license", command=lambda: webbrowser.open(ANDROID_LICENSE_URL)
+                   ).grid(row=11, column=0, sticky="w", pady=(9, 1))
+        ttk.Checkbutton(frame, text="I accept the Android SDK license for these downloads.", variable=accepted
+                        ).grid(row=12, column=0, columnspan=2, sticky="w")
+        actions = ttk.Frame(frame)
+        actions.grid(row=13, column=0, columnspan=2, sticky="ew", pady=(13, 0))
+        ttk.Button(actions, text="Close", command=window.destroy).pack(side="left")
+        ttk.Button(actions, text="Use these paths", command=lambda: apply(False)).pack(side="right")
+        install = ttk.Button(actions, text="Download missing tools", style="Accent.TButton", command=lambda: apply(True))
+        install.pack(side="right", padx=(0, 7))
+        if host_key() not in SDK_ARCHIVES or self.running:
+            install.state(["disabled"])
+        if tools.ready:
+            ttk.Label(frame, text="Java and the Android SDK are ready.", style="Muted.TLabel"
+                      ).grid(row=14, column=0, sticky="w", pady=(7, 0))
+        elif host_key() not in SDK_ARCHIVES:
+            ttk.Label(frame, text="Select existing build tools on this system.", style="Muted.TLabel"
+                      ).grid(row=14, column=0, sticky="w", pady=(7, 0))
+
+    def save_tool_settings(self, settings, window) -> bool:
+        try:
+            save_preferences(settings)
+        except OSError as error:
+            messagebox.showerror("Could not save build tools", str(error), parent=window)
+            return False
+        self.preferences = settings
+        if self.refresh_tools().ready:
+            self.status.set("Android tools ready")
+            self.detail.set("Choose your website and build an APK.")
+        window.destroy()
+        return True
+
+    def start_setup(self, destination, tools) -> None:
+        if self.running or self.installing:
+            return
+        self.installing = True
+        self.refresh_tools()
+        self.status.set("Setting up Android tools")
+        self.detail.set("Follow setup progress in the build log.")
+        self.show_work_in_progress()
+        Thread(target=run_setup, args=(destination, tools, self.messages, self.license_answers), daemon=True).start()
+
+    def review_package_license(self, terms: str) -> None:
+        window, frame = self.dialog("Review Android SDK package license")
+        window.geometry("690x520")
+        frame.rowconfigure(0, weight=1)
+        agreement = tk.Text(frame, wrap="word", font=("TkDefaultFont", 10))
+        agreement.insert("1.0", terms)
+        agreement.configure(state="disabled")
+        agreement.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(frame, command=agreement.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        agreement.configure(yscrollcommand=scroll.set)
+
+        def reply(accepted):
+            self.license_answers.put(accepted)
             window.destroy()
-        ttk.Button(frame, text="Save", style="Accent.TButton", command=apply
-                   ).grid(row=7, column=0, columnspan=2, sticky="e", pady=(14, 0))
+
+        window.protocol("WM_DELETE_WINDOW", lambda: reply(False))
+        actions = ttk.Frame(frame)
+        actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        ttk.Button(actions, text="Decline", command=lambda: reply(False)).pack(side="left")
+        ttk.Button(actions, text="Accept and continue", style="Accent.TButton", command=lambda: reply(True)
+                   ).pack(side="right")
+
+    def finish_setup(self, destination, tools, log_file, error) -> None:
+        self.installing = False
+        self.end_work_in_progress(log_file)
+        if tools is not None:
+            # A successful managed installation replaces any invalid manual override.
+            self.preferences.update(managed_root=str(destination), java=str(tools.java), sdk=str(tools.sdk))
+            try:
+                save_preferences(self.preferences)
+            except OSError as exc:
+                self.append_log(f"[ERROR] Tools installed, but preferences could not be saved: {exc}\n")
+            self.status.set("Android tools ready")
+            self.detail.set("Choose your website and build an APK.")
+        else:
+            self.status.set("Tool setup did not finish")
+            self.detail.set(error or "Review the setup log and retry from Build tools.")
+        self.refresh_tools()
 
     def build_arguments(self) -> tuple[list[str], dict, Path, bool]:
         fields = {key: value.get().strip() for key, value in self.fields.items()}
@@ -434,7 +579,7 @@ class BuilderWindow:
         for key in ("entry", "icon", "orientation", "permissions"):
             if self.advanced[key]:
                 args.extend(("--" + key, self.advanced[key]))
-        for key in ("offline", "spa"):
+        for key in ("offline", "spa", "low-memory"):
             if self.advanced[key]:
                 args.append("--" + key)
 
@@ -446,17 +591,14 @@ class BuilderWindow:
         output = Path(fields["output"]).expanduser()
         if not output.is_absolute():
             output = BASE_DIR / output
-        java = Path(self.preferences["java"]).expanduser() if self.preferences.get("java") else find_java()
-        sdk = Path(self.preferences["sdk"]).expanduser() if self.preferences.get("sdk") else find_android_sdk()
-        if java is None or jdk_version(java) not in (17, 18, 19):
-            raise ValueError("Open Build tools and select a JDK 17 installation.")
-        if sdk is None or not has_android_platform(sdk):
-            raise ValueError(f"Open Build tools and select an Android SDK with Platform {COMPILE_SDK}.")
-        env.update(JAVA_HOME=str(java.resolve()), ANDROID_HOME=str(sdk.resolve()), ANDROID_SDK_ROOT=str(sdk.resolve()))
-        return [*args, "--output", str(output)], env, output, False
+        tools = self.refresh_tools()
+        return [*args, "--output", str(output)], tools.environment(), output, False
 
     def start_build(self) -> None:
-        if self.running:
+        if self.running or self.installing:
+            return
+        if self.fields["kind"].get() == APK and not self.refresh_tools().ready:
+            self.tools_dialog()
             return
         try:
             args, env, self.pending_output, self.project_only = self.build_arguments()
@@ -468,16 +610,27 @@ class BuilderWindow:
         self.running = True
         self.last_output = None
         self.output_button.state(["disabled"])
-        self.build_button.state(["disabled"])
-        self.log_button.state(["disabled"])
         self.status.set("Building")
         self.detail.set("Follow progress in the build log.")
+        self.show_work_in_progress()
+        Thread(target=run_build, args=(args, env, self.messages), daemon=True).start()
+
+    def show_work_in_progress(self) -> None:
+        self.build_button.state(["disabled"])
+        self.log_button.state(["disabled"])
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
         self.log_text.configure(state="disabled")
         self.progress.pack(side="left", fill="x", expand=True, padx=(12, 0))
         self.progress.start(14)
-        Thread(target=run_build, args=(args, env, self.messages), daemon=True).start()
+
+    def end_work_in_progress(self, log_file) -> None:
+        self.progress.stop()
+        self.progress.pack_forget()
+        self.build_button.state(["!disabled"])
+        if log_file is not None:
+            self.last_log = log_file
+        self.log_button.state(["!disabled"] if self.last_log else ["disabled"])
 
     def append_log(self, line: str) -> None:
         tag = ()
@@ -504,16 +657,15 @@ class BuilderWindow:
                 self.append_log(value)
             elif kind == "done":
                 self.finish_build(*value)
+            elif kind == "license":
+                self.review_package_license(value)
+            elif kind == "setup_done":
+                self.finish_setup(*value)
         self.root.after(80, self.poll_messages)
 
     def finish_build(self, code: int, log_file: Path | None) -> None:
         self.running = False
-        self.progress.stop()
-        self.progress.pack_forget()
-        self.build_button.state(["!disabled"])
-        if log_file is not None:
-            self.last_log = log_file
-        self.log_button.state(["!disabled"] if self.last_log else ["disabled"])
+        self.end_work_in_progress(log_file)
         output = self.pending_output
         if code == 0 and output and output.exists():
             self.status.set("Project generated" if self.project_only else "APK built successfully")
@@ -533,8 +685,9 @@ class BuilderWindow:
             messagebox.showerror("Could not open file or folder", str(error), parent=self.root)
 
     def close(self) -> None:
-        if self.running:
-            messagebox.showinfo("Build in progress", "Keep this window open until the build finishes.", parent=self.root)
+        if self.running or self.installing:
+            messagebox.showinfo("Work in progress", "Keep this window open until the build or setup finishes.",
+                                parent=self.root)
         else:
             self.root.destroy()
 
