@@ -1,9 +1,11 @@
 """Desktop front end for the HTML to APK converter."""
 
+from collections import deque
 from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 from queue import Empty, Queue
 import subprocess
 import sys
@@ -28,9 +30,10 @@ except ImportError:
     startup_error("Python needs Tcl/Tk support to open the desktop app. See the README.")
 
 from converter import (
-    BASE_DIR, BUILD_DIR, BUILD_TOOLS, COMPILE_SDK, INPUT_DIR, LOG_DIR, OUTPUT_DIR,
+    BASE_DIR, BUILD_DIR, BUILD_TOOLS, BUILDER_VERSION, COMPILE_SDK, INPUT_DIR, LOG_DIR, OUTPUT_DIR,
     default_package, extract_title_from_html,
 )
+from desktop_theme import PALETTES, apply_styles, choose_fonts
 from toolchain import (
     ANDROID_LICENSE_URL, DEFAULT_MANAGED_ROOT, SDK_ARCHIVES, SetupDeclined,
     detect_tools, find_java, find_sdk, host_key, install_missing_tools,
@@ -39,14 +42,7 @@ from toolchain import (
 
 TITLE = "HTML to APK Builder"
 PREFS = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".config") / "HtmlToApkBuilder" / "desktop.json"
-BG = "#edf2f7"
-CARD = "#ffffff"
-INK = "#18283c"
-MUTED = "#536782"
-BORDER = "#d6e0ed"
-ACCENT = "#155cc9"
-LOG_BG = "#101d2e"
-LOG_FG = "#dce8f7"
+CREDIT = "Developed By SanStudio"
 APK = "Android APK"
 PROJECT = "Android Studio project"
 
@@ -82,6 +78,34 @@ def save_preferences(settings: dict) -> None:
             saved.unlink(missing_ok=True)
 
 
+LOG_NAME = re.compile(r"desktop_(?P<setup>setup_)?(?P<date>\d{8})_(?P<time>\d{6})_\d{6}\.log$")
+
+
+def log_preview(path: Path, limit: int = 256 * 1024) -> str:
+    with path.open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, size - limit))
+        data = stream.read(limit)
+    content = data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return ("[Showing the end of this log. Open the file for the full output.]\n\n" + content.partition("\n")[2]
+            if size > limit else content)
+
+
+def history_result(content: str) -> str:
+    match = re.findall(r"^Desktop result: (.+)$", content, re.M)
+    if match:
+        return match[-1].strip()
+    if any(marker in content for marker in ("[ERROR]", "BUILD FAILED", "error:")):
+        return "Failed"
+    if "Android build tools are ready." in content:
+        return "Tools ready"
+    if "APK ->" in content:
+        return "APK built"
+    if "Open in Android Studio:" in content:
+        return "Project generated"
+    return "Incomplete"
+
+
 def run_setup(destination, tools, messages, answers) -> None:
     log_file = LOG_DIR / f"desktop_setup_{datetime.now():%Y%m%d_%H%M%S_%f}.log"
     working_tools = None
@@ -101,9 +125,11 @@ def run_setup(destination, tools, messages, answers) -> None:
                 report(f"Tool installation location: {destination}\n")
                 working_tools = install_missing_tools(destination, tools, report, ask)
                 report("Android build tools are ready.\n")
+                log.write("Desktop result: Tools ready\n")
             except (OSError, ValueError, SetupDeclined) as error:
                 message = str(error)
                 report(f"[ERROR] {message}\n")
+                log.write("Desktop result: " + ("Cancelled" if isinstance(error, SetupDeclined) else "Failed") + "\n")
             except Exception as error:
                 message = f"Setup failed: {error}"
                 report(f"[ERROR] {message}\n")
@@ -138,6 +164,8 @@ def run_build(arguments: list[str], env: dict, messages: Queue) -> None:
                     log.write(line)
                     messages.put(("line", line))
                 result = process.wait()
+                outcome = "Failed" if result else "Project generated" if "--project-only" in arguments else "APK built"
+                log.write(f"Desktop result: {outcome}\n")
     except OSError as error:
         result = 1
         line = f"Could not run or log the build: {error}\n"
@@ -155,11 +183,23 @@ class BuilderWindow:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.preferences = read_preferences()
+        self.theme = self.preferences.get("theme", "dark")
+        if self.theme not in PALETTES:
+            self.theme = "dark"
+        self.families = choose_fonts(root)
+        self.colors = apply_styles(root, self.theme, self.families)
+        self.preview_path = None
+        self.live_log = deque(maxlen=4000)
+        self.history_paths = {}
+        self.page = "Project"
         self.messages = Queue()
         self.running = False
         self.installing = False
         self.license_answers = Queue()
         self.tool_status = tk.StringVar()
+        self.source_hint = tk.StringVar()
+        self.log_title = tk.StringVar(value="Live output")
+        self.log_hint = tk.StringVar(value="Gradle and setup messages appear here.")
         self.last_log = max(LOG_DIR.glob("desktop_*.log"), default=None)
         self.last_output = None
         self.pending_output = None
@@ -179,132 +219,324 @@ class BuilderWindow:
         self.status = tk.StringVar(value="Ready to build")
         self.detail = tk.StringVar(value="Choose a website folder or a single HTML file.")
         self.root.title(TITLE)
-        self.root.minsize(920, 670)
-        self.root.geometry("1120x760")
-        self.root.configure(bg=BG)
+        self.root.minsize(980, 675)
+        self.root.geometry("1200x780")
+        self.root.configure(bg=self.colors["canvas"])
         self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.style_widgets()
         self.create_layout()
         self.use_source(str(INPUT_DIR))
         self.refresh_tools()
+        self.fields["source"].trace_add("write", self.update_source_hint)
+        self.root.bind("<Control-Return>", self.launch_project)
         self.root.after(400, self.offer_setup)
         self.root.after(80, self.poll_messages)
 
-    def style_widgets(self) -> None:
-        style = ttk.Style(self.root)
-        style.theme_use("clam")
-        base_font = ("Segoe UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
-        style.configure(".", font=base_font, background=CARD, foreground=INK)
-        style.configure("Card.TFrame", background=CARD)
-        style.configure("Outer.TFrame", background=BG)
-        style.configure("Heading.TLabel", font=(base_font[0], 15, "bold"), background=CARD, foreground=INK)
-        style.configure("Muted.TLabel", foreground=MUTED, background=CARD)
-        style.configure("TButton", padding=(11, 7), background="#f1f5fb", bordercolor=BORDER)
-        style.map("TButton", background=[("active", "#e4ecf7")], foreground=[("disabled", "#728196")])
-        style.configure("Accent.TButton", font=(base_font[0], 10, "bold"), foreground="white",
-                        background=ACCENT, bordercolor=ACCENT, padding=(18, 10))
-        style.map("Accent.TButton", foreground=[("disabled", "#e2ebf8")],
-                  background=[("disabled", "#637fa8"), ("active", "#104da9")],
-                  bordercolor=[("active", "#104da9")])
-        style.configure("TEntry", padding=(8, 7), fieldbackground="#fbfdff", bordercolor=BORDER)
-        style.configure("TCombobox", padding=(6, 6), bordercolor=BORDER)
-        style.map("TCombobox", fieldbackground=[("readonly", "#fbfdff")],
-                  foreground=[("readonly", INK)])
-        style.configure("Horizontal.TProgressbar", background="#4c91ee", troughcolor="#e4edf8",
-                        bordercolor=CARD, lightcolor="#4c91ee", darkcolor="#4c91ee")
-
     def create_layout(self) -> None:
-        header = tk.Frame(self.root, bg=LOG_BG, padx=26, pady=20)
-        header.pack(fill="x")
-        heading = tk.Frame(header, bg=LOG_BG)
-        heading.pack(side="left")
-        tk.Label(heading, text=TITLE, bg=LOG_BG, fg="white", font=("TkDefaultFont", 22, "bold")
-                 ).pack(anchor="w")
-        tk.Label(heading, text="Package a website as an Android app", bg=LOG_BG, fg="#acc4e5",
-                 font=("TkDefaultFont", 10)).pack(anchor="w", pady=(5, 0))
-        self.tool_badge = tk.Label(header, textvariable=self.tool_status, bg="#20334e", fg="#dce8f7",
-                                   padx=11, pady=6, font=("TkDefaultFont", 10, "bold"))
-        self.tool_badge.pack(side="right")
+        self.root.columnconfigure(1, weight=1)
+        self.root.rowconfigure(0, weight=1)
+        rail = ttk.Frame(self.root, style="Rail.TFrame", padding=(14, 20, 14, 13), width=174)
+        rail.grid(row=0, column=0, sticky="ns")
+        rail.grid_propagate(False)
+        rail.columnconfigure(0, weight=1)
+        rail.rowconfigure(5, weight=1)
+        brand = ttk.Frame(rail, style="Rail.TFrame")
+        brand.grid(row=0, column=0, sticky="ew", pady=(6, 29))
+        self.mark = tk.Canvas(brand, width=38, height=38, highlightthickness=0, takefocus=False)
+        self.mark.pack(side="left", padx=(0, 7))
+        names = ttk.Frame(brand, style="Rail.TFrame")
+        names.pack(side="left")
+        ttk.Label(names, text="SanStudio", style="RailBrand.TLabel").pack(anchor="w")
+        ttk.Label(names, text="APK Builder", style="RailText.TLabel").pack(anchor="w")
+        self.nav = {}
+        for row, page in enumerate(("Project", "Build tools", "Build history"), 1):
+            button = ttk.Button(rail, text=page, style="Nav.TButton", command=lambda name=page: self.show_page(name))
+            button.grid(row=row, column=0, sticky="ew", pady=(0, 5))
+            self.nav[page] = button
+        self.theme_button = ttk.Button(rail, style="Nav.TButton", command=self.toggle_theme)
+        self.theme_button.grid(row=6, column=0, sticky="ew", pady=(0, 11))
+        ttk.Separator(rail).grid(row=7, column=0, sticky="ew", pady=(0, 10))
+        ttk.Label(rail, text=f"Version {BUILDER_VERSION}", style="RailText.TLabel").grid(row=8, column=0, sticky="w")
+        ttk.Label(rail, text=CREDIT, style="RailText.TLabel").grid(row=9, column=0, sticky="w", pady=(3, 0))
 
+        shell = ttk.Frame(self.root, style="Outer.TFrame", padding=(23, 16, 22, 19))
+        shell.grid(row=0, column=1, sticky="nsew")
+        shell.columnconfigure(0, weight=6, minsize=380)
+        shell.columnconfigure(1, weight=5, minsize=325)
+        shell.rowconfigure(1, weight=1)
+        header = ttk.Frame(shell, style="Outer.TFrame")
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 15))
+        header.columnconfigure(0, weight=1)
+        self.page_title = ttk.Label(header, style="Title.TLabel")
+        self.page_title.grid(row=0, column=0, sticky="w")
+        self.page_subtitle = ttk.Label(header, style="Subtitle.TLabel")
+        self.page_subtitle.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        self.tool_badge = tk.Label(header, textvariable=self.tool_status, padx=10, pady=5,
+                                   font=(self.families[0], 9, "bold"))
+        self.tool_badge.grid(row=0, column=1, rowspan=2, sticky="e", padx=(8, 0))
 
-        content = ttk.Frame(self.root, style="Outer.TFrame", padding=(21, 18))
-        content.pack(fill="both", expand=True)
-        content.columnconfigure(0, weight=5, minsize=390)
-        content.columnconfigure(1, weight=6, minsize=390)
-        content.rowconfigure(0, weight=1)
+        stack = ttk.Frame(shell)
+        stack.grid(row=1, column=0, sticky="nsew", padx=(0, 11))
+        stack.rowconfigure(0, weight=1)
+        stack.columnconfigure(0, weight=1)
+        self.pages = {}
+        for name in self.nav:
+            frame = ttk.Frame(stack, padding=(15, 13))
+            frame.grid(row=0, column=0, sticky="nsew")
+            self.pages[name] = frame
+        self.create_project_view(self.pages["Project"])
+        self.create_tools_view(self.pages["Build tools"])
+        self.create_history_view(self.pages["Build history"])
+        self.create_output_view(shell)
+        self.show_page("Project")
+        self.apply_theme()
 
-        form = tk.Frame(content, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-        form.grid(row=0, column=0, sticky="nsew", padx=(0, 9))
-        settings = ttk.Frame(form, style="Card.TFrame", padding=(18, 15))
-        settings.pack(fill="both", expand=True)
-        settings.columnconfigure((0, 1), weight=1, uniform="form")
-        ttk.Label(settings, text="Build setup", style="Heading.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Button(settings, text="Build tools", command=self.tools_dialog).grid(row=0, column=1, sticky="e")
-        self.field(settings, 1, "Website folder or HTML file", "source", span=2)
-        chooser = ttk.Frame(settings, style="Card.TFrame")
+    def create_project_view(self, frame) -> None:
+        frame.columnconfigure((0, 1), weight=1, uniform="form")
+        frame.rowconfigure(17, weight=1)
+        ttk.Label(frame, text="Website", style="Heading.TLabel").grid(row=0, column=0, sticky="w")
+        source = ttk.Entry(frame, textvariable=self.fields["source"])
+        source.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        ttk.Label(frame, textvariable=self.source_hint, style="Muted.TLabel", wraplength=350
+                  ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        chooser = ttk.Frame(frame)
         chooser.grid(row=3, column=0, columnspan=2, sticky="w", pady=(5, 0))
         ttk.Button(chooser, text="Choose folder", command=self.choose_folder).pack(side="left", padx=(0, 6))
         ttk.Button(chooser, text="Choose HTML", command=self.choose_html).pack(side="left")
-        self.field(settings, 4, "App name", "name", span=2)
-        self.field(settings, 6, "Package ID", "package", span=2)
-        self.field(settings, 8, "Version name", "version")
-        self.field(settings, 8, "Version code (optional)", "code", col=1)
-
-        ttk.Label(settings, text="Build type").grid(row=10, column=0, sticky="w", pady=(7, 2))
-        export = ttk.Combobox(settings, values=(APK, PROJECT), state="readonly", textvariable=self.fields["kind"])
-        export.grid(row=11, column=0, sticky="ew", padx=(0, 5))
+        ttk.Separator(frame).grid(row=4, column=0, columnspan=2, sticky="ew", pady=9)
+        ttk.Label(frame, text="App identity", style="Heading.TLabel").grid(row=5, column=0, sticky="w")
+        self.field(frame, 6, "App name", "name", col=0)
+        self.field(frame, 6, "Package ID", "package", col=1)
+        self.field(frame, 8, "Version name", "version", col=0)
+        self.field(frame, 8, "Version code (optional)", "code", col=1)
+        ttk.Separator(frame).grid(row=10, column=0, columnspan=2, sticky="ew", pady=9)
+        ttk.Label(frame, text="Export", style="Heading.TLabel").grid(row=11, column=0, sticky="w")
+        ttk.Label(frame, text="Build type").grid(row=12, column=0, sticky="w", pady=(5, 2))
+        export = ttk.Combobox(frame, values=(APK, PROJECT), state="readonly", textvariable=self.fields["kind"])
+        export.grid(row=13, column=0, sticky="ew", padx=(0, 5))
         export.bind("<<ComboboxSelected>>", self.update_export)
-        ttk.Button(settings, text="Advanced options", command=self.advanced_dialog
-                   ).grid(row=11, column=1, sticky="e")
-        self.output_label = ttk.Label(settings, text="APK output file")
-        self.output_label.grid(row=12, column=0, sticky="w", pady=(7, 2))
-        output_row = ttk.Frame(settings, style="Card.TFrame")
-        output_row.grid(row=13, column=0, columnspan=2, sticky="ew")
-        output_row.columnconfigure(0, weight=1)
-        self.output_entry = ttk.Entry(output_row, textvariable=self.fields["output"])
+        ttk.Button(frame, text="Advanced options", command=self.advanced_dialog).grid(row=13, column=1, sticky="e")
+        self.output_label = ttk.Label(frame, text="APK output file")
+        self.output_label.grid(row=14, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        destination = ttk.Frame(frame)
+        destination.grid(row=15, column=0, columnspan=2, sticky="ew")
+        destination.columnconfigure(0, weight=1)
+        self.output_entry = ttk.Entry(destination, textvariable=self.fields["output"])
         self.output_entry.grid(row=0, column=0, sticky="ew")
-        self.output_browse = ttk.Button(output_row, text="Browse", command=self.choose_output)
+        self.output_browse = ttk.Button(destination, text="Browse", command=self.choose_output)
         self.output_browse.grid(row=0, column=1, padx=(6, 0))
+        self.build_button = ttk.Button(frame, text="Build APK", style="Accent.TButton", command=self.start_build)
+        self.build_button.grid(row=18, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(frame, text="Ctrl+Enter to build", style="Muted.TLabel"
+                  ).grid(row=18, column=1, sticky="e", pady=(10, 0))
 
-        action = ttk.Frame(form, style="Card.TFrame", padding=(18, 6, 18, 15))
-        action.pack(fill="x")
-        self.build_button = ttk.Button(action, text="Build APK", style="Accent.TButton", command=self.start_build)
-        self.build_button.pack(side="left")
-        self.progress = ttk.Progressbar(action, mode="indeterminate")
-
-        diagnostics = tk.Frame(content, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-        diagnostics.grid(row=0, column=1, sticky="nsew", padx=(9, 0))
-        log_header = ttk.Frame(diagnostics, padding=(15, 11), style="Card.TFrame")
-        log_header.pack(fill="x")
-        ttk.Label(log_header, text="Build log", style="Heading.TLabel").pack(side="left")
-        self.log_button = ttk.Button(log_header, text="Open log file", command=lambda: self.open_result(self.last_log))
+    def create_output_view(self, shell) -> None:
+        panel = ttk.Frame(shell, padding=(12, 11, 12, 12))
+        panel.grid(row=1, column=1, sticky="nsew")
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(2, weight=1)
+        heading = ttk.Frame(panel)
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(heading, text="Build output", style="Heading.TLabel").pack(side="left")
+        self.log_button = ttk.Button(heading, text="Open log file", command=self.open_visible_log)
         self.log_button.pack(side="right")
         self.log_button.state(["!disabled"] if self.last_log else ["disabled"])
-
-        console = tk.Frame(diagnostics, bg=LOG_BG)
-        console.pack(fill="both", expand=True, padx=13)
-        self.log_text = tk.Text(console, bg=LOG_BG, fg=LOG_FG, selectbackground="#285997", wrap="word",
-                                font=("Consolas" if sys.platform == "win32" else "monospace", 10),
-                                padx=12, pady=12, width=40, height=8,
-                                borderwidth=0, highlightthickness=0, state="disabled")
-        self.log_text.tag_configure("error", foreground="#ffb4b6")
-        self.log_text.tag_configure("success", foreground="#a2eabc")
+        toolbar = ttk.Frame(panel, style="Inset.TFrame", padding=(8, 4, 4, 4))
+        toolbar.grid(row=1, column=0, sticky="ew")
+        ttk.Label(toolbar, textvariable=self.log_title, style="OutputStatus.TLabel").pack(side="left")
+        self.live_button = ttk.Button(toolbar, text="Return to live", command=self.show_live_log)
+        self.copy_button = ttk.Button(toolbar, text="Copy", command=self.copy_log)
+        self.copy_button.pack(side="right")
+        console = ttk.Frame(panel)
+        console.grid(row=2, column=0, sticky="nsew")
+        self.log_text = tk.Text(console, wrap="word", font=(self.families[2], 9), padx=10, pady=10,
+                                width=28, height=8, borderwidth=0, highlightthickness=1, state="disabled")
         scroll = ttk.Scrollbar(console, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.log_text.pack(side="left", fill="both", expand=True)
-        self.append_log("Build output and errors will appear here.\n")
+        ttk.Label(panel, textvariable=self.log_hint, style="Muted.TLabel", wraplength=285
+                  ).grid(row=3, column=0, sticky="w", pady=(5, 7))
 
-        result = ttk.Frame(diagnostics, padding=(15, 10), style="Card.TFrame")
-        result.pack(fill="x")
+        result = ttk.Frame(panel, padding=(10, 9), style="Inset.TFrame")
+        result.grid(row=4, column=0, sticky="ew")
         result.columnconfigure(0, weight=1)
-        ttk.Label(result, textvariable=self.status, font=("TkDefaultFont", 11, "bold")
-                  ).grid(row=0, column=0, sticky="w")
-        ttk.Label(result, textvariable=self.detail, style="Muted.TLabel", wraplength=310
+        ttk.Label(result, textvariable=self.status, style="OutputStatus.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(result, textvariable=self.detail, style="OutputDetail.TLabel", wraplength=240
                   ).grid(row=1, column=0, sticky="w", pady=(3, 0))
         self.output_button = ttk.Button(result, text="Open output", command=lambda: self.open_result(self.last_output))
-        self.output_button.grid(row=0, column=1, rowspan=2, padx=(9, 0), sticky="e")
+        self.output_button.grid(row=0, column=1, rowspan=2, padx=(6, 0), sticky="e")
         self.output_button.state(["disabled"])
+        self.progress = ttk.Progressbar(result, mode="indeterminate")
+        self.append_log("Waiting for a build or tool setup.\n")
+
+    def create_history_view(self, frame) -> None:
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+        ttk.Label(frame, text="Recent runs", style="Heading.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 8))
+        table = ttk.Frame(frame)
+        table.grid(row=1, column=0, sticky="nsew")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+        self.history = ttk.Treeview(table, columns=("time", "type", "result"), show="headings", selectmode="browse")
+        for column, label, width in (("time", "Started", 139), ("type", "Run", 91), ("result", "Result", 112)):
+            self.history.heading(column, text=label, anchor="w")
+            self.history.column(column, width=width, minwidth=66, stretch=True)
+        self.history.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(table, command=self.history.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.history.configure(yscrollcommand=scroll.set)
+        self.history.bind("<<TreeviewSelect>>", self.preview_history)
+        self.history_info = tk.StringVar()
+        ttk.Label(frame, textvariable=self.history_info, style="Muted.TLabel", wraplength=335
+                  ).grid(row=2, column=0, sticky="w", pady=(7, 6))
+        actions = ttk.Frame(frame)
+        actions.grid(row=3, column=0, sticky="ew")
+        ttk.Button(actions, text="Refresh", command=self.refresh_history).pack(side="left")
+        self.history_folder_button = ttk.Button(actions, text="Open logs folder",
+                                                command=lambda: self.open_result(LOG_DIR))
+        self.history_folder_button.pack(side="right")
+
+    def show_page(self, name: str) -> None:
+        previous = self.page
+        self.page = name
+        titles = {
+            "Project": ("Build an Android app", "Package a website folder or HTML file into an APK."),
+            "Build tools": ("Android build tools", "Install or select the SDK and JDK used by the converter."),
+            "Build history": ("Build history", "Review APK builds, project exports, and SDK setup runs."),
+        }
+        title, subtitle = titles[name]
+        self.page_title.configure(text=title)
+        self.page_subtitle.configure(text=subtitle)
+        for page, frame in self.pages.items():
+            if page == name:
+                frame.grid()
+            else:
+                frame.grid_remove()
+            self.nav[page].configure(style="Selected.Nav.TButton" if page == name else "Nav.TButton")
+        if name == "Build history":
+            self.refresh_history()
+        elif previous == "Build history" and self.preview_path is not None:
+            self.show_live_log()
+
+    def apply_theme(self) -> None:
+        c = self.colors = apply_styles(self.root, self.theme, self.families)
+        self.root.configure(bg=c["canvas"])
+        self.mark.configure(background=c["rail"])
+        self.mark.delete("all")
+        self.mark.create_polygon(9, 2, 28, 2, 36, 10, 36, 28, 28, 36, 9, 36, 2, 28, 2, 10,
+                                 fill=c["accent"], outline=c["accent"])
+        self.mark.create_line(17, 13, 10, 19, 17, 25, fill=c["on_accent"], width=2)
+        self.mark.create_line(22, 13, 29, 19, 22, 25, fill=c["on_accent"], width=2)
+        self.log_text.configure(bg=c["console"], fg=c["ink"], selectbackground=c["selected"],
+                                selectforeground=c["ink"], highlightbackground=c["line"],
+                                highlightcolor=c["accent"])
+        self.log_text.tag_configure("error", foreground=c["error"])
+        self.log_text.tag_configure("success", foreground=c["success"])
+        self.theme_button.configure(text="Light theme" if self.theme == "dark" else "Dark theme")
+        self.refresh_tools()
+
+    def toggle_theme(self) -> None:
+        self.theme = "light" if self.theme == "dark" else "dark"
+        self.preferences["theme"] = self.theme
+        self.apply_theme()
+        try:
+            save_preferences(self.preferences)
+        except OSError as error:
+            self.append_log(f"[ERROR] Could not save appearance: {error}\n")
+
+    def launch_project(self, _event=None) -> str:
+        self.show_page("Project")
+        self.start_build()
+        return "break"
+
+    def update_source_hint(self, *_args) -> None:
+        value = self.fields["source"].get().strip()
+        if not value:
+            self.source_hint.set("Choose a website folder or a single HTML file.")
+            return
+        try:
+            source = Path(value).expanduser()
+        except RuntimeError:
+            self.source_hint.set("Website source was not found.")
+            return
+        if source.is_dir():
+            entry = self.advanced["entry"] or "index.html"
+            self.source_hint.set(f"Entry page: {entry}" if (source / entry).is_file()
+                                 else "Choose the entry page under Advanced options.")
+        elif source.is_file() and source.suffix.lower() in (".html", ".htm"):
+            self.source_hint.set("Single HTML file")
+        else:
+            self.source_hint.set("Website source was not found.")
+
+    def refresh_history(self) -> None:
+        selection = self.preview_path
+        items = self.history.get_children()
+        if items:
+            self.history.delete(*items)
+        self.history_paths.clear()
+        for path in sorted(LOG_DIR.glob("desktop_*.log"), reverse=True)[:60]:
+            match = LOG_NAME.fullmatch(path.name)
+            if match is None:
+                continue
+            try:
+                date = datetime.strptime(match["date"] + match["time"], "%Y%m%d%H%M%S")
+                result = history_result(log_preview(path, limit=16384))
+            except (OSError, ValueError):
+                continue
+            kind = "Tool setup" if match["setup"] else "Build"
+            identifier = self.history.insert("", "end", values=(date.strftime("%d %b %H:%M"), kind, result))
+            self.history_paths[identifier] = path
+            if path == selection:
+                self.history.selection_set(identifier)
+        self.history_folder_button.state(["!disabled"] if LOG_DIR.is_dir() else ["disabled"])
+        self.history_info.set("Select a run to preview its log." if self.history_paths
+                              else "Your build and setup logs will appear here.")
+
+    def preview_history(self, _event=None) -> None:
+        selected = self.history.selection()
+        if not selected:
+            return
+        path = self.history_paths.get(selected[0])
+        if path is None:
+            return
+        try:
+            content = log_preview(path)
+        except OSError as error:
+            self.history_info.set(f"Could not read this log: {error}")
+            return
+        self.preview_path = path
+        self.log_title.set("Saved log")
+        self.log_hint.set(path.name)
+        self.live_button.pack(side="right", padx=(2, 5))
+        self.log_button.state(["!disabled"])
+        self.replace_log(content.splitlines(keepends=True))
+
+    def replace_log(self, lines) -> None:
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        for line in lines:
+            self.log_text.insert("end", line, self.log_tag(line))
+        self.log_text.configure(state="disabled")
+        self.log_text.see("end")
+
+    def show_live_log(self) -> None:
+        self.preview_path = None
+        self.log_title.set("Live output")
+        self.log_hint.set("Gradle and setup messages appear here.")
+        self.live_button.pack_forget()
+        self.log_button.state(["!disabled"] if self.last_log and not (self.running or self.installing)
+                              else ["disabled"])
+        self.replace_log(self.live_log)
+
+    def open_visible_log(self) -> None:
+        self.open_result(self.preview_path or self.last_log)
+
+    def copy_log(self) -> None:
+        output = self.log_text.get("1.0", "end-1c")
+        if output:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(output)
+            self.log_hint.set("Copied output to the clipboard.")
 
     def field(self, frame, row, label, key, col=0, span=1) -> None:
         padding = (0, 5) if col == 0 and span == 1 else 0
@@ -321,6 +553,7 @@ class BuilderWindow:
         self.fields["name"].set(title)
         self.fields["package"].set(default_package(title))
         self.advanced["entry"] = ""
+        self.update_source_hint()
 
     def choose_folder(self) -> None:
         selected = filedialog.askdirectory(parent=self.root, title="Choose the built website folder")
@@ -356,7 +589,7 @@ class BuilderWindow:
             self.output_browse.state(["!disabled"])
 
     def dialog(self, title: str) -> tuple[tk.Toplevel, ttk.Frame]:
-        window = tk.Toplevel(self.root, bg=CARD)
+        window = tk.Toplevel(self.root, bg=self.colors["panel"])
         window.title(title)
         window.transient(self.root)
         window.grab_set()
@@ -400,121 +633,119 @@ class BuilderWindow:
                         ).grid(row=11, column=0, sticky="w", pady=(0, 10))
         def apply():
             self.advanced.update({key: value.get() for key, value in staged.items()})
+            self.update_source_hint()
             window.destroy()
         ttk.Button(frame, text="Apply", style="Accent.TButton", command=apply
                    ).grid(row=12, column=0, columnspan=2, sticky="e")
 
     def refresh_tools(self):
         tools = detect_tools(self.preferences)
+        c = self.colors
         if self.installing:
             self.tool_status.set("Installing Android tools")
-            self.tool_badge.configure(bg="#20334e", fg="#dce8f7")
+            colors = (c["surface"], c["ink"])
         elif tools.ready:
             self.tool_status.set("Android tools ready")
-            self.tool_badge.configure(bg="#123d36", fg="#8cf0c6")
+            colors = (c["success_bg"], c["success"])
         else:
             self.tool_status.set("Android tools need setup")
-            self.tool_badge.configure(bg="#493528", fg="#ffd7a1")
+            colors = (c["warning_bg"], c["warning"])
+        self.tool_badge.configure(bg=colors[0], fg=colors[1])
+        self.detected_tools.set("JDK and SDK detected" if tools.ready else
+                                "JDK detected. Android SDK needed." if tools.java else
+                                "SDK detected. JDK needed." if tools.sdk else "JDK and SDK needed.")
         return tools
 
     def offer_setup(self) -> None:
         if not self.running and not self.installing and self.root.grab_current() is None:
             if not self.refresh_tools().ready:
                 self.status.set("Android tools need setup")
-                self.detail.set("Open Build tools to download the tools or select an existing installation.")
-                self.tools_dialog()
+                self.detail.set("Set up Java and the SDK before building an APK.")
+                self.show_page("Build tools")
 
-    def tools_dialog(self) -> None:
-        if self.installing:
-            self.detail.set("Follow setup progress in the build log.")
-            return
-        window, frame = self.dialog("Set up Android build tools")
-        tools = self.refresh_tools()
-        ttk.Label(frame, text="Android build tool setup",
-                  style="Heading.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(frame, text=f"SDK Platform {COMPILE_SDK} and Build Tools {BUILD_TOOLS} are required.",
-                  style="Muted.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(3, 0))
-        fields = {}
-        managed_root = self.preferences.get("managed_root") or str(DEFAULT_MANAGED_ROOT)
+    def create_tools_view(self, frame) -> None:
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(13, weight=1)
+        self.tool_fields = {}
+        self.accepted_license = tk.BooleanVar(value=False)
+        ttk.Label(frame, text="Tool locations", style="Heading.TLabel").grid(row=0, column=0, sticky="w")
+        self.detected_tools = tk.StringVar()
+        readiness = ttk.Frame(frame)
+        readiness.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        ttk.Label(readiness, text=f"Platform {COMPILE_SDK}, Build Tools {BUILD_TOOLS}",
+                  style="Muted.TLabel").pack(side="left")
+        ttk.Label(readiness, textvariable=self.detected_tools, style="Muted.TLabel").pack(side="right")
 
-        def path_field(key, label, value, hint, row):
+        for row, (key, label) in enumerate((
+            ("java", "Existing JDK folder"),
+            ("sdk", "Existing Android SDK folder"),
+            ("managed_root", "Download missing tools to"),
+        ), start=2):
+            value = self.preferences.get(key) or (str(DEFAULT_MANAGED_ROOT) if key == "managed_root" else "")
             field = tk.StringVar(value=value)
-            fields[key] = field
-            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=(10, 2))
-            ttk.Entry(frame, textvariable=field).grid(row=row + 1, column=0, sticky="ew")
+            self.tool_fields[key] = field
+            ttk.Label(frame, text=label).grid(row=row * 2 - 2, column=0, sticky="w", pady=(10, 2))
+            ttk.Entry(frame, textvariable=field).grid(row=row * 2 - 1, column=0, sticky="ew")
 
-            def browse():
-                path = filedialog.askdirectory(parent=window, title=label)
-                if path:
-                    field.set(path)
+            def browse(path=field, title=label):
+                selected = filedialog.askdirectory(parent=self.root, title=title)
+                if selected:
+                    path.set(selected)
 
-            ttk.Button(frame, text="Browse", command=browse).grid(row=row + 1, column=1, padx=(6, 0))
-            ttk.Label(frame, text=hint, style="Muted.TLabel", wraplength=475
-                      ).grid(row=row + 2, column=0, sticky="w", pady=(3, 0))
+            ttk.Button(frame, text="Browse", command=browse).grid(row=row * 2 - 1, column=1, padx=(6, 0))
 
-        root = Path(managed_root).expanduser()
-        discovered_java, discovered_sdk = find_java(root), find_sdk(root)
-        java_hint = f"Detected {discovered_java.name}." if discovered_java else "JDK will be installed if needed."
-        sdk_hint = "An Android SDK is available." if discovered_sdk else "Android SDK needs setup."
-        if self.preferences.get("java") and tools.java is None:
-            java_hint = "The selected folder does not contain a compatible JDK."
-        if self.preferences.get("sdk") and tools.sdk is None:
-            sdk_hint = "The selected SDK is missing the required platform or build tools."
-        path_field("java", "Existing JDK folder", self.preferences.get("java", ""), java_hint, 2)
-        path_field("sdk", "Existing Android SDK folder", self.preferences.get("sdk", ""), sdk_hint, 5)
-        path_field("managed_root", "Install missing tools here", managed_root,
-                   "The first setup downloads the tools. Later builds reuse them.", 8)
-
-        def apply(install):
-            new = {key: value.get().strip() for key, value in fields.items()}
-            new["managed_root"] = str(Path(new["managed_root"] or DEFAULT_MANAGED_ROOT).expanduser().resolve())
-            if install:
-                available = detect_tools(new)
-                if available.ready:
-                    self.save_tool_settings(new, window)
-                    return
-                if available.sdk is None and not accepted.get():
-                    messagebox.showinfo("Android SDK license", "Review and accept the Android SDK license to continue.",
-                                        parent=window)
-                    return
-                if not self.save_tool_settings(new, window):
-                    return
-                self.start_setup(Path(new["managed_root"]), available)
-            else:
-                self.save_tool_settings(new, window)
-
-        accepted = tk.BooleanVar(value=False)
+        ttk.Label(frame, text="Leave existing paths blank to detect installed tools automatically.",
+                  style="Muted.TLabel", wraplength=350).grid(row=8, column=0, columnspan=2, sticky="w", pady=(6, 8))
+        ttk.Separator(frame).grid(row=9, column=0, columnspan=2, sticky="ew", pady=(1, 10))
+        ttk.Label(frame, text="Automatic setup", style="Heading.TLabel").grid(row=10, column=0, sticky="w")
         ttk.Button(frame, text="Read Android SDK license", command=lambda: webbrowser.open(ANDROID_LICENSE_URL)
-                   ).grid(row=11, column=0, sticky="w", pady=(9, 1))
-        ttk.Checkbutton(frame, text="I accept the Android SDK license for these downloads.", variable=accepted
-                        ).grid(row=12, column=0, columnspan=2, sticky="w")
+                   ).grid(row=11, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        ttk.Checkbutton(frame, text="I accept the Android SDK license for these downloads.",
+                        variable=self.accepted_license).grid(row=12, column=0, columnspan=2, sticky="w")
         actions = ttk.Frame(frame)
-        actions.grid(row=13, column=0, columnspan=2, sticky="ew", pady=(13, 0))
-        ttk.Button(actions, text="Close", command=window.destroy).pack(side="left")
-        ttk.Button(actions, text="Use these paths", command=lambda: apply(False)).pack(side="right")
-        install = ttk.Button(actions, text="Download missing tools", style="Accent.TButton", command=lambda: apply(True))
-        install.pack(side="right", padx=(0, 7))
-        if host_key() not in SDK_ARCHIVES or self.running:
-            install.state(["disabled"])
-        if tools.ready:
-            ttk.Label(frame, text="Java and the Android SDK are ready.", style="Muted.TLabel"
-                      ).grid(row=14, column=0, sticky="w", pady=(7, 0))
-        elif host_key() not in SDK_ARCHIVES:
+        actions.grid(row=14, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.install_button = ttk.Button(actions, text="Download missing tools", style="Accent.TButton",
+                                        command=lambda: self.apply_tool_settings(install=True))
+        self.install_button.pack(side="left")
+        self.save_tools_button = ttk.Button(actions, text="Use these paths", command=self.apply_tool_settings)
+        self.save_tools_button.pack(side="right")
+        if host_key() not in SDK_ARCHIVES:
+            self.install_button.state(["disabled"])
             ttk.Label(frame, text="Select existing build tools on this system.", style="Muted.TLabel"
-                      ).grid(row=14, column=0, sticky="w", pady=(7, 0))
+                      ).grid(row=15, column=0, sticky="w", pady=(6, 0))
 
-    def save_tool_settings(self, settings, window) -> bool:
+    def apply_tool_settings(self, install: bool = False) -> None:
+        settings = dict(self.preferences)
+        settings.update({key: field.get().strip() for key, field in self.tool_fields.items()})
+        try:
+            root = Path(settings["managed_root"] or DEFAULT_MANAGED_ROOT).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as error:
+            messagebox.showerror("Invalid install location", str(error), parent=self.root)
+            return
+        settings["managed_root"] = str(root)
+        if install:
+            if self.running or self.installing:
+                return
+            tools = detect_tools(settings)
+            if not tools.ready and tools.sdk is None and not self.accepted_license.get():
+                messagebox.showinfo("Android SDK license", "Review and accept the Android SDK license to continue.",
+                                    parent=self.root)
+                return
         try:
             save_preferences(settings)
         except OSError as error:
-            messagebox.showerror("Could not save build tools", str(error), parent=window)
-            return False
+            messagebox.showerror("Could not save build tools", str(error), parent=self.root)
+            return
         self.preferences = settings
-        if self.refresh_tools().ready:
+        tools = self.refresh_tools()
+        if tools.ready:
             self.status.set("Android tools ready")
-            self.detail.set("Choose your website and build an APK.")
-        window.destroy()
-        return True
+            self.detail.set("Open Project to build your APK.")
+        elif install:
+            self.start_setup(root, tools)
+        else:
+            self.status.set("Android tools need setup")
+            self.detail.set("Choose installed tools or download what is missing.")
 
     def start_setup(self, destination, tools) -> None:
         if self.running or self.installing:
@@ -530,7 +761,9 @@ class BuilderWindow:
         window, frame = self.dialog("Review Android SDK package license")
         window.geometry("690x520")
         frame.rowconfigure(0, weight=1)
-        agreement = tk.Text(frame, wrap="word", font=("TkDefaultFont", 10))
+        agreement = tk.Text(frame, wrap="word", font=(self.families[0], 10),
+                            bg=self.colors["field"], fg=self.colors["ink"], padx=8, pady=8,
+                            relief="flat")
         agreement.insert("1.0", terms)
         agreement.configure(state="disabled")
         agreement.grid(row=0, column=0, sticky="nsew")
@@ -555,6 +788,8 @@ class BuilderWindow:
         if tools is not None:
             # A successful managed installation replaces any invalid manual override.
             self.preferences.update(managed_root=str(destination), java=str(tools.java), sdk=str(tools.sdk))
+            for name, field in self.tool_fields.items():
+                field.set(self.preferences[name])
             try:
                 save_preferences(self.preferences)
             except OSError as exc:
@@ -598,7 +833,7 @@ class BuilderWindow:
         if self.running or self.installing:
             return
         if self.fields["kind"].get() == APK and not self.refresh_tools().ready:
-            self.tools_dialog()
+            self.show_page("Build tools")
             return
         try:
             args, env, self.pending_output, self.project_only = self.build_arguments()
@@ -617,30 +852,41 @@ class BuilderWindow:
 
     def show_work_in_progress(self) -> None:
         self.build_button.state(["disabled"])
-        self.log_button.state(["disabled"])
-        self.log_text.configure(state="normal")
-        self.log_text.delete("1.0", "end")
-        self.log_text.configure(state="disabled")
-        self.progress.pack(side="left", fill="x", expand=True, padx=(12, 0))
+        self.install_button.state(["disabled"])
+        self.save_tools_button.state(["disabled"])
+        self.live_log.clear()
+        self.show_live_log()
+        self.progress.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         self.progress.start(14)
 
     def end_work_in_progress(self, log_file) -> None:
         self.progress.stop()
-        self.progress.pack_forget()
+        self.progress.grid_remove()
         self.build_button.state(["!disabled"])
+        self.save_tools_button.state(["!disabled"])
+        if host_key() in SDK_ARCHIVES:
+            self.install_button.state(["!disabled"])
         if log_file is not None:
             self.last_log = log_file
-        self.log_button.state(["!disabled"] if self.last_log else ["disabled"])
+        self.log_button.state(["!disabled"] if self.preview_path or self.last_log else ["disabled"])
+        if self.page == "Build history":
+            self.refresh_history()
+
+    @staticmethod
+    def log_tag(line: str) -> tuple[str, ...]:
+        if "BUILD FAILED" in line or "[ERROR]" in line or line.startswith(("Could not", "error:")):
+            return ("error",)
+        if "BUILD SUCCESSFUL" in line or "APK ->" in line or "Android build tools are ready." in line:
+            return ("success",)
+        return ()
 
     def append_log(self, line: str) -> None:
-        tag = ()
-        if "BUILD FAILED" in line or "[ERROR]" in line or line.startswith(("Could not", "error:")):
-            tag = ("error",)
-        elif "BUILD SUCCESSFUL" in line or "APK ->" in line:
-            tag = ("success",)
+        self.live_log.append(line)
+        if self.preview_path is not None:
+            return
         follow = self.log_text.yview()[1] > 0.98
         self.log_text.configure(state="normal")
-        self.log_text.insert("end", line, tag)
+        self.log_text.insert("end", line, self.log_tag(line))
         if int(self.log_text.index("end-1c").split(".")[0]) > 4000:
             self.log_text.delete("1.0", "501.0")
         self.log_text.configure(state="disabled")

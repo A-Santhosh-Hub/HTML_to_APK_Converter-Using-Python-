@@ -85,7 +85,7 @@ class AppOptions:
 BANNER = f"""
 +--------------------------------------------------------------+
 |         HTML  ->  APK  Builder   v{BUILDER_VERSION}                       |
-|         Developed by SANTHOSH A                             |
+|         Developed By SanStudio                              |
 +--------------------------------------------------------------+
 """
 
@@ -914,7 +914,7 @@ def print_summary(features: dict, project_dir: Path, options: AppOptions,
     log.info("")
     log.info("  Log: " + str(log_file))
     log.info("=" * 62)
-    log.info("  Developed by SANTHOSH A")
+    log.info("  Developed By SanStudio")
     log.info("=" * 62)
 
 

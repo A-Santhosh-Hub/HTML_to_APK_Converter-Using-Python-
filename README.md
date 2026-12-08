@@ -1,6 +1,6 @@
 # HTML to APK Builder
 
-Developed by SANTHOSH A
+Developed By SanStudio
 
 Turn a static website or a single HTML file into an installable Android debug APK. The builder packages your pages, styles, scripts, images, and other web assets in an Android WebView.
 
@@ -8,7 +8,9 @@ Turn a static website or a single HTML file into an installable Android debug AP
 
 1. On Windows, double-click `Open Converter.vbs` in File Explorer. It opens the Python desktop window through Windows Script Host. On macOS or Linux, run `python3 desktop.py`.
 2. Choose a built website folder or a single HTML file. Review the app name, package ID, version, and output location.
-3. Click **Build APK** and follow the live output in **Build log**. When the APK is ready, click **Open output** to find it. **Open log file** opens the complete log, including Gradle output and errors.
+3. Click **Build APK** or press Ctrl+Enter and follow the live output in **Build output**. When the APK is ready, click **Open output** to find it. **Open log file** opens the complete log, including Gradle output and errors.
+
+Use the sidebar to switch between **Project**, **Build tools**, and **Build history**. Select a previous run to read its log inside the app, copy the visible output, or open the full log file. The sidebar also switches between dark and light themes and remembers your choice.
 
 **Build tools** lets you choose the JDK and Android SDK locations if automatic detection needs help. **Advanced options** includes the start page, icon, orientation, offline mode, device permissions, and single-page app routing. To generate an Android Studio project, select it under **Build type**.
 
@@ -24,7 +26,7 @@ Android Studio is optional. When Java or the Android SDK is missing, the desktop
 
 The installer uses Google's Android command-line tools to install Platform 34 and Build Tools 34.0.0. It installs a portable Eclipse Temurin JDK 17 if a compatible JDK is missing. Automatic setup supports Windows x64, Linux x64, and Intel and Apple silicon Macs. The build tools window also accepts paths to existing installations.
 
-The default install folder is `.toolchain/` inside the project. The converter remembers the selected location and reuses tools that are already installed. The status turns green when the required Java and SDK files are present. Downloads and setup errors appear in **Build log** and are saved as `logs/desktop_setup_*.log`.
+The default install folder is `.toolchain/` inside the project. The converter remembers the selected location and reuses tools that are already installed. The status turns green when the required Java and SDK files are present. Downloads and setup errors appear in **Build output** and are saved as `logs/desktop_setup_*.log`.
 
 The first setup and first APK build need internet access and free disk space for the downloads and caches. The desktop app defaults to one Gradle worker and a 1 GiB Gradle heap. For larger projects, turn off **Use less memory when building** under **Advanced options**. Each build uses the selected tools without changing your system environment.
 
