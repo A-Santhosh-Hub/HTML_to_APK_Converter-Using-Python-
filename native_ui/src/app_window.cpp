@@ -161,6 +161,7 @@ BuilderWindow::~BuilderWindow() {
         licenseSession_.responseEvent = nullptr;
     }
     if (heroBitmap_) { heroBitmap_->Release(); heroBitmap_ = nullptr; }
+    if (brandBitmap_) { brandBitmap_->Release(); brandBitmap_ = nullptr; }
     if (iconPreviewBitmap_) { iconPreviewBitmap_->Release(); iconPreviewBitmap_ = nullptr; }
     backbuffer_.Reset();
     if (editFont_) { DeleteObject(editFont_); editFont_ = nullptr; }
@@ -182,8 +183,10 @@ bool BuilderWindow::Create(HINSTANCE hInstance, int nCmdShow) {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = BuilderWindow::WndProc;
     wc.hInstance = hInstance;
-    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APPICON));
-    wc.hIconSm = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APPICON));
+    wc.hIcon = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON,
+                                             GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON,
+                                               GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"SanStudioHtmlToApkWindow";
     RegisterClassExW(&wc);
@@ -632,7 +635,15 @@ void BuilderWindow::Paint(HDC targetDc) {
 
     theme_.DrawWaveBackground(rt_, rWave_);
 
-    theme_.DrawSanStudioMark(rt_, D2D1::RectF(14.0f, 22.0f, 55.0f, 63.0f));
+    if (!brandBitmap_ && !defaultIconPath_.empty() && FileExists(defaultIconPath_)) {
+        brandBitmap_ = theme_.LoadSquareBitmapFromFile(rt_, defaultIconPath_, 96);
+    }
+    D2D1_RECT_F brandBox{14.0f, 22.0f, 55.0f, 63.0f};
+    if (brandBitmap_) {
+        rt_->DrawBitmap(brandBitmap_, brandBox);
+    } else {
+        theme_.DrawSanStudioMark(rt_, brandBox);
+    }
     theme_.DrawTextLine(rt_, L"SanStudio", theme_.BrandFont(),
                         D2D1::RectF(63.0f, 20.0f, rRail_.right - 10.0f, 44.0f),
                         hoverId_ == kHitBrandLink ? c.link.d2d : c.ink.d2d);

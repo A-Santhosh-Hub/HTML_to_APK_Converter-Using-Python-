@@ -2,42 +2,79 @@
 
 Developed By [SanStudio](https://a-santhosh-hub.github.io/in/)
 
-Turn a static website or a single HTML file into an installable Android debug APK. The builder packages your pages, styles, scripts, images, and other web assets in an Android WebView.
+Turn a static website or a single HTML file into an installable Android debug APK or an Android Studio project. The builder packages your HTML, CSS, JavaScript, images, fonts, and media assets inside a configured Android WebView app—powered by a fast **Windows native C++20 UI** (`HtmlToApkBuilder.exe`) and a Python build engine (`converter.py`).
+
+## Highlights
+
+- **Instant Windows Native Desktop UI (`HtmlToApkBuilder.exe`)**: Built with Win32, Direct2D, DirectWrite, and WIC (`native_ui/`) so the window opens immediately with zero Python/Tkinter startup delay, dark & light themes, Per-Monitor V2 DPI scaling, and drag-and-drop website loading.
+- **Built for Students & Low-Spec Laptops**: Detects system RAM and CPU cores automatically and defaults to low-memory Gradle builds (`-Xmx1024m`, `-XX:MaxMetaspaceSize=384m`, `org.gradle.workers.max=1`, `org.gradle.parallel=false`, `org.gradle.vfs.watch=false`) so 2–4 core and 4 GB / 8 GB RAM laptops compile reliably.
+- **One-Click Android Tools Setup & Multi-Drive Auto-Scan**: Automatically scans local drives (`C:\`, `D:\`, etc.), `Downloads`, `Program Files`, and `.toolchain/` for JDK 17–19 and Android SDK 34, syncs User Environment Variables (`JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`) without admin privileges, or downloads missing tools in one guided click.
+- **Custom App Icon Import, Live Preview & Default Branding**: Uses the SanStudio icon (`desktop_assets/default-app-icon.png`) by default for both exported APKs/projects and `HtmlToApkBuilder.exe`. Import any image format (`.png`, `.jpg`, `.jpeg`, `.ico`, `.webp`, `.bmp`, `.gif`, `.tiff`)—it is automatically converted to a square `512x512` PNG and multi-size `.ico` with a live launcher preview.
+- **Post-Build APK Verification & ADB Phone Test**: Automatically verifies the built `.apk` archive (`AndroidManifest.xml`, `classes.dex`, `resources.arsc`) and provides a **Test on phone** button when `adb.exe` is present.
+
+---
 
 ## Open the desktop app
 
-1. On Windows, double-click `HtmlToApkBuilder.exe`, `Open Converter.vbs`, or `run_converter.bat` in File Explorer to launch the native Windows C++ desktop UI (`native_ui/`). On macOS or Linux, run `python3 desktop.py`. To rebuild `HtmlToApkBuilder.exe` from source on Windows with Visual Studio C++ Build Tools, run `native_ui\build_native.bat`.
-2. Choose a built website folder or a single HTML file. Review the app name, package ID, version, and output location.
-3. Click **Build APK** or press Ctrl+Enter and follow the live output in **Build output**. When the APK is ready, click **Open output** to find it. **Open log file** opens the complete log, including Gradle output and errors.
+1. **Windows**: Double-click `HtmlToApkBuilder.exe`, `Open Converter.vbs`, or `run_converter.bat` in File Explorer.
+   - **macOS / Linux**: Run `python3 desktop.py` (or `bash run_converter.sh` for the terminal wizard).
+2. Choose a built website folder (**Choose folder**) or a single HTML file (**Choose HTML**), or drag and drop one onto the window.
+3. Review the **App icon** preview in the popup or on the **Project** card—click **Choose icon** to import any image format (auto-converted to PNG + `.ico`), or keep **Default** for the SanStudio icon.
+4. Review the app name, package ID, version, build type (**Android APK** or **Android Studio project**), and output location.
+5. Click **Build APK** (or press `Ctrl+Enter`) and follow progress in **Build output**. When finished, use **Open output**, **Test on phone** (via ADB), or **Open log file**.
 
-Use the sidebar to switch between **Project**, **Build tools**, **Build history**, and **Settings**. Select a previous run to read its log inside the app, copy the visible output, or open the full log file. The sidebar switches between dark and light themes and remembers your choice. Click SanStudio in the sidebar to open the developer portfolio.
+Use the left sidebar to switch between **Project**, **Build tools**, **Build history**, and **Settings**:
+- **Build tools**: View auto-detected JDK/SDK paths, run **Scan PC** across local drives, sync user environment variables, or download Temurin JDK 17 and Android SDK 34 into `.toolchain/`.
+- **Build history**: Inspect recent `logs/desktop_*.log` build and setup runs inside the app.
+- **Settings**: Switch between **Light** and **Dark** themes and view detected RAM / CPU cores and low-memory build defaults.
 
-**Build tools** lets you choose the JDK and Android SDK locations if automatic detection needs help. **Advanced options** includes the start page, icon, orientation, offline mode, device permissions, and single-page app routing. To generate an Android Studio project, select it under **Build type**.
+---
 
-If Windows Script Host or VBScript is unavailable on your PC, double-click `run_converter.bat` for the same desktop app. Windows may briefly show a console for the batch file. You can also start the window directly with `pythonw.exe desktop.py`.
+## Install Android build tools from the app
 
-The desktop app uses Tkinter, which comes with the standard Windows Python installer when Tcl/Tk support is selected. Install Python 3.10 or newer. On Linux, some distributions provide Tkinter separately, for example as `python3-tk`.
+Android Studio is optional. When Java 17 or Android SDK 34 is missing on startup or when clicking **Build APK**, the **One-Click Android Tools Setup** dialog opens:
 
-Detailed desktop logs are saved as `logs/desktop_*.log` after successful and failed builds. Build-tool preferences are saved in your local user configuration folder.
+- **Scan PC (`C:\`, `D:\`)**: Searches all fixed local drives and user folders if you already extracted or installed a JDK or Android SDK elsewhere.
+- **Auto-Setup Tools / Auto-Setup & Build**: After reviewing and accepting the Android SDK license, downloads portable Eclipse Temurin JDK 17 (verified via SHA-256) and Android SDK Platform 34 + Build Tools `34.0.0`, syncs `JAVA_HOME`, `ANDROID_HOME`, and `ANDROID_SDK_ROOT` in your Windows User Environment, and resumes building automatically.
 
-## Install the Android tools from the app
+Requirements:
+- Python 3.10 or later (used by `converter.py` and `toolchain.py` during APK builds and tool downloads).
+- Internet access and disk space for the initial JDK/SDK download and Gradle caches.
 
-Android Studio is optional. When Java or the Android SDK is missing, the desktop app opens **Set up Android build tools**. Choose a location for the downloads, review the SDK license, then click **Download missing tools**. The Android SDK Manager may show a package license for you to review separately.
+---
 
-The installer uses Google's Android command-line tools to install Platform 34 and Build Tools 34.0.0. It installs a portable Eclipse Temurin JDK 17 if a compatible JDK is missing. Automatic setup supports Windows x64, Linux x64, and Intel and Apple silicon Macs. The build tools window also accepts paths to existing installations.
+## Build `HtmlToApkBuilder.exe` from source (Windows)
 
-The default install folder is `.toolchain/` inside the project. The converter remembers the selected location and reuses tools that are already installed. The status turns green when the required Java and SDK files are present. Downloads and setup errors appear in **Build output** and are saved as `logs/desktop_setup_*.log`.
+The native C++20 source lives under [`native_ui/`](native_ui/). You can rebuild `HtmlToApkBuilder.exe` with Visual Studio 2022/2026 C++ x64 Build Tools (no external third-party libraries required; statically linked `/MT`):
 
-The first setup and first APK build need internet access and free disk space for the downloads and caches. The desktop app defaults to one Gradle worker and a 1 GiB Gradle heap. For larger projects, turn off **Use less memory when building** under **Advanced options**. Each build uses the selected tools without changing your system environment.
+```bat
+native_ui\build_native.bat
+```
+
+Or with CMake:
+
+```powershell
+cmake -S native_ui -B native_ui/build
+cmake --build native_ui/build --config Release
+```
+
+### Native UI Structure
+
+| Path | Purpose |
+| --- | --- |
+| `native_ui/src/main.cpp` | Win32 entry point, DPI-aware message loop, `Ctrl+Enter` shortcut |
+| `native_ui/src/app_window.h`, `app_window.cpp` | Direct2D shell, Project/Tools/History/Settings views, RichEdit log console |
+| `native_ui/src/theme.h`, `theme.cpp` | Dark/Light palettes, DirectWrite fonts, vector icons, `D2DBackbuffer` |
+| `native_ui/src/backend.h`, `backend.cpp` | Multi-drive JDK/SDK scan, env var sync, WIC image-to-PNG/ICO converter, APK verification, ADB & process streaming |
+| `native_ui/src/dialogs.h`, `dialogs.cpp` | Modal dialogs for Quick Setup, App Icon preview/import, Advanced options, and SDK license |
+| `native_ui/res/` | Per-Monitor V2 manifest, resource script, and `app.ico` |
+| `native_ui/build_native.bat`, `CMakeLists.txt` | Native MSVC / CMake build scripts |
+
+---
 
 ## Build from the terminal
 
-Put your website in `input_project/` with `index.html` as its start page. Run `run_converter.bat --interactive` on Windows or `bash run_converter.sh` on macOS or Linux to open the terminal wizard. Set `JAVA_HOME` and `ANDROID_HOME` when using a custom JDK or SDK location. The default APK is `output/app.apk`. Install it on a connected device with `adb install output/app.apk`.
-
-
-## Build without prompts
-
-Point `--input` at the folder containing the **built static site**. For a frontend framework, this is usually `dist/` or `out/` after you run its build.
+Put your website in `input_project/` with `index.html` as its start page. Run `run_converter.bat --interactive` on Windows or `bash run_converter.sh` on macOS/Linux to open the terminal wizard.
 
 ```bash
 python converter.py --input ./dist --name "My Web App" --package com.example.mywebapp --version-name 2.1 --version-code 21 --output ./output/mywebapp.apk
@@ -50,53 +87,57 @@ Use `--interactive` with your options to open the wizard. On Linux and macOS, us
 | `--input PATH` | Website folder or single HTML file. File mode packages that file alone. |
 | `--entry PATH` | Choose an HTML start page relative to the website folder. The default is `index.html`. |
 | `--spa` | Serve the entry page for missing, extensionless page routes. Enable this for client-side history routing. |
-| `--permissions MODE` | Use auto, none, or a comma-separated list of camera, microphone, and location. |
+| `--permissions MODE` | Use `auto`, `none`, or a comma-separated list of `camera`, `microphone`, and `location`. |
 | `--offline` | Remove the app's Internet permission. Bundle dependencies locally for an offline build. |
-| `--icon PATH` | Use a square PNG launcher icon, up to 1024 x 1024 pixels. |
+| `--icon PATH` | Use a square PNG launcher icon, up to 1024 x 1024 pixels (defaults to `desktop_assets/default-app-icon.png`). |
 | `--orientation MODE` | Use `auto`, `portrait`, or `landscape`. The default is `auto`. |
-| `--low-memory` | Use a 1 GiB Gradle heap and a single worker. |
+| `--low-memory` | Use a 1 GiB Gradle heap, 1 worker, and disable parallel/VFS-watch threads. |
 | `--project-only` | Generate `build/android_project/` without compiling an APK. Open that folder in Android Studio. |
 | `--help` | Show the complete list of command-line options. |
 
 For updates to an Android app, keep its package ID and signing key and increase its version code. The builder produces a debug APK. Store distribution requires a separate release build and signing configuration.
 
+---
+
 ## How website assets work
 
 The generated app serves the site from `https://appassets.androidplatform.net/` inside the WebView. Both relative URLs such as `styles/main.css` and root-relative URLs such as `/assets/logo.svg` work. Folder URLs ending in `/` load that folder's `index.html`.
 
-The builder bundles common static web formats, including HTML, CSS, JavaScript modules, JSON, WASM, images, fonts, media, and PDF assets. It skips hidden files, dependency directories, symlinks, and unsupported extensions. Use a clean site export and keep credentials out of it. Assets packaged in an APK can be extracted.
+The builder bundles common static web formats, including HTML, CSS, JavaScript modules, JSON, WASM, images, fonts, media, and PDF assets. It skips hidden files, dependency directories, symlinks, and unsupported extensions. Use a clean site export and keep credentials out of it.
 
 Static frontend code runs in the app. Server-side code, build-time source files, and local backend services need their own build or hosting. HTTPS requests from the app remain subject to CORS and the destination site's policies.
 
 ## Device permissions and file imports
 
-The builder scans the bundled HTML and JavaScript for file controls, media capture, and geolocation. It reports matching files before building. Automatic detection handles common API calls. If the media options are computed at runtime, the scan may enable both camera and microphone. Pass `--permissions camera,microphone,location` to enable an explicit set when calls are generated dynamically or arrive from a script outside the bundled folder. Use `--permissions none` to omit all live device permissions.
+The builder scans the bundled HTML and JavaScript for file controls, media capture, and geolocation and reports matching files before building. Pass `--permissions camera,microphone,location` to enable an explicit set or `--permissions none` to omit all live device permissions.
 
 | Website feature | Generated Android app |
 | --- | --- |
-| `<input type="file" accept="image/*" multiple>` | Opens the system picker with an image filter and passes the selected files back to the page. File imports use the grants for the selected items. |
-| `<input type="file" accept="image/*" capture>` | Opens the system camera when available and passes the captured photo back as a file. Video capture uses `accept="video/*"`. The picker is available as a fallback. |
-| `<input type="file" webkitdirectory>` | Opens the system folder picker when Android and WebView provide folder chooser support (API 37 and later). Keep a multiple-file option for older devices. |
-| `navigator.mediaDevices.getUserMedia()` | Requests Android camera and microphone permissions when the page asks to use the devices. The app grants only the supported resources requested by a bundled origin. |
-| `navigator.geolocation` | Requests foreground location access when the page asks for it. On supported Android versions, the user can choose approximate or precise location. |
+| `<input type="file" accept="image/*" multiple>` | Opens the system picker with an image filter and passes selected files back to the page. |
+| `<input type="file" accept="image/*" capture>` | Opens the system camera when available and passes the captured photo back as a file (video capture uses `accept="video/*"`). |
+| `<input type="file" webkitdirectory>` | Opens the system folder picker when Android and WebView provide folder chooser support (API 37+). |
+| `navigator.mediaDevices.getUserMedia()` | Requests Android camera and microphone permissions when requested by a bundled origin. |
+| `navigator.geolocation` | Requests foreground location access when requested by the page. |
 
-File imports and delegated camera capture work without broad storage permissions. Delegated capture uses the camera app's controls. Preview windows and third-party pages have restricted access to live device permissions. As with other website code, scripts executed by the bundled page share its origin, so include scripts you trust.
-
-To try these features using the included example, build and install the demo APK:
+To try these features using the included example:
 
 ```bash
 python converter.py --input examples/device-access --package com.example.deviceaccess --offline --output output/device-access-demo.apk
 ```
 
-
 ## Downloads, previews, and app data
 
-- The app supports blob and data downloads. HTTPS downloads ask for confirmation. Downloads are limited to 16 MiB, and Android 7 through 9 opens a system save dialog.
-- The native JavaScript bridge supports downloads and live previews on bundled pages with a current Android System WebView. JavaScript included by the bundled pages runs with their privileges.
-- `localStorage` survives app restarts for builds using the same package and WebView origin. Data from older releases that used a `file://` origin needs a separate migration.
+- Supports blob and data downloads (HTTPS downloads ask for confirmation; downloads are limited to 16 MiB).
+- `localStorage` survives app restarts for builds using the same package and WebView origin.
+
+## Running tests
+
+```bash
+python -m unittest discover -s tests
+```
 
 ## Troubleshooting
 
-- If build tools are missing, open **Build tools** and check the selected Java and SDK locations. Project-only exports work without these tools.
-- If a page or asset is missing, check the start page, filename case, and the packaged files under `build/android_project/app/src/main/assets/site/`.
-- If Gradle fails, open the log in `logs/` and check `JAVA_HOME`. The generated Android project remains available under `build/android_project/`.
+- **Missing build tools**: Click **Scan PC** in **Build tools** to search local drives automatically, or use **Download missing tools** to install JDK 17 + Android SDK 34 into `.toolchain/`.
+- **Missing page or asset**: Check the start page, filename case, and packaged files under `build/android_project/app/src/main/assets/site/`.
+- **Gradle failures**: Open the log in `logs/` via **Open log file** and verify `JAVA_HOME`. The generated Android project remains available under `build/android_project/`.

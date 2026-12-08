@@ -85,6 +85,7 @@ private:
     ThemeResources theme_;
     D2DBackbuffer backbuffer_;
     ID2D1Bitmap* heroBitmap_ = nullptr;
+    ID2D1Bitmap* brandBitmap_ = nullptr;
     ID2D1Bitmap* iconPreviewBitmap_ = nullptr;
     std::wstring iconPreviewLoadedPath_;
     HMODULE richEditLib_ = nullptr;
