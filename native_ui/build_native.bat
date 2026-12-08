@@ -47,7 +47,7 @@ cl /nologo /std:c++20 /O2 /MT /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /
     "%SCRIPT_DIR%src\dialogs.cpp" ^
     "%SCRIPT_DIR%src\app_window.cpp" ^
     "%BUILD_DIR%\app.res" ^
-    /link /SUBSYSTEM:WINDOWS d2d1.lib dwrite.lib windowscodecs.lib dwmapi.lib comctl32.lib comdlg32.lib shell32.lib ole32.lib user32.lib gdi32.lib
+    /link /SUBSYSTEM:WINDOWS d2d1.lib dwrite.lib windowscodecs.lib dwmapi.lib comctl32.lib comdlg32.lib shell32.lib ole32.lib advapi32.lib user32.lib gdi32.lib
 if errorlevel 1 exit /b 1
 
 echo Built %ROOT_DIR%\HtmlToApkBuilder.exe

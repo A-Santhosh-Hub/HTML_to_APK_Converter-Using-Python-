@@ -251,6 +251,37 @@ ID2D1Bitmap* ThemeResources::LoadBitmapFromFile(ID2D1RenderTarget* rt, const std
     return bitmap;
 }
 
+ID2D1Bitmap* ThemeResources::LoadSquareBitmapFromFile(ID2D1RenderTarget* rt, const std::wstring& path, UINT targetPx) const {
+    if (!rt || !wicFactory_ || targetPx == 0) return nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapScaler* scaler = nullptr;
+    IWICFormatConverter* converter = nullptr;
+    ID2D1Bitmap* bitmap = nullptr;
+
+    if (SUCCEEDED(wicFactory_->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                         WICDecodeMetadataCacheOnLoad, &decoder)) &&
+        SUCCEEDED(decoder->GetFrame(0, &frame))) {
+        UINT w = 0, h = 0;
+        frame->GetSize(&w, &h);
+        if (w > 0 && h > 0) {
+            if (SUCCEEDED(wicFactory_->CreateBitmapScaler(&scaler)) &&
+                SUCCEEDED(scaler->Initialize(frame, targetPx, targetPx, WICBitmapInterpolationModeFant)) &&
+                SUCCEEDED(wicFactory_->CreateFormatConverter(&converter)) &&
+                SUCCEEDED(converter->Initialize(scaler, GUID_WICPixelFormat32bppPBGRA,
+                                                WICBitmapDitherTypeNone, nullptr, 0.0,
+                                                WICBitmapPaletteTypeCustom))) {
+                rt->CreateBitmapFromWicBitmap(converter, nullptr, &bitmap);
+            }
+        }
+    }
+    SafeRelease(converter);
+    SafeRelease(scaler);
+    SafeRelease(frame);
+    SafeRelease(decoder);
+    return bitmap;
+}
+
 void ThemeResources::DrawRoundedBox(ID2D1RenderTarget* rt, const D2D1_RECT_F& rect, float radius,
                                     D2D1_COLOR_F fill, D2D1_COLOR_F stroke, float strokeWidth) const {
     D2D1_ROUNDED_RECT rr{rect, radius, radius};

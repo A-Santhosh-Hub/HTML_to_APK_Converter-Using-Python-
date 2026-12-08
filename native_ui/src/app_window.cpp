@@ -31,6 +31,8 @@ enum HitId {
     kHitChooseHtml,
     kHitBuildType,
     kHitAdvanced,
+    kHitChooseIcon,
+    kHitDefaultIcon,
     kHitOutputBrowse,
     kHitBuildBtn,
 
@@ -40,6 +42,7 @@ enum HitId {
     kHitReadLicense,
     kHitAcceptLicense,
     kHitDownloadTools,
+    kHitScanPc,
     kHitUsePaths,
 
     kHitHistoryTable,
@@ -53,6 +56,7 @@ enum HitId {
     kHitOpenLog,
     kHitCopyLog,
     kHitReturnLive,
+    kHitTestPhone,
     kHitOpenOutput,
 };
 
@@ -157,6 +161,7 @@ BuilderWindow::~BuilderWindow() {
         licenseSession_.responseEvent = nullptr;
     }
     if (heroBitmap_) { heroBitmap_->Release(); heroBitmap_ = nullptr; }
+    if (iconPreviewBitmap_) { iconPreviewBitmap_->Release(); iconPreviewBitmap_ = nullptr; }
     backbuffer_.Reset();
     if (editFont_) { DeleteObject(editFont_); editFont_ = nullptr; }
     if (monoFont_) { DeleteObject(monoFont_); monoFont_ = nullptr; }
@@ -227,14 +232,19 @@ void BuilderWindow::InitState() {
     buildDir_ = JoinPath(baseDir_, L"build\\android_project");
     outputDir_ = JoinPath(baseDir_, L"output");
     logDir_ = JoinPath(baseDir_, L"logs");
+    defaultIconPath_ = JoinPath(baseDir_, L"desktop_assets\\default-app-icon.png");
+    if (!FileExists(defaultIconPath_)) {
+        defaultIconPath_ = JoinPath(baseDir_, L"desktop_assets\\Glossy Red S-Loop Play Icon.png");
+    }
 
     preferences_ = ReadPreferences();
+    hardware_ = DetectHardwareProfile();
     auto itTheme = preferences_.find(L"theme");
     ThemeMode mode = (itTheme != preferences_.end() && itTheme->second == L"light") ? ThemeMode::Light : ThemeMode::Dark;
     theme_.SetTheme(mode);
 
     auto itLow = preferences_.find(L"low_memory");
-    advanced_.lowMemory = (itLow == preferences_.end()) || (itLow->second == L"on");
+    advanced_.lowMemory = (itLow == preferences_.end()) ? true : (itLow->second == L"on");
     lastLog_ = FindLatestDesktopLog(logDir_);
     licenseSession_.responseEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 }
@@ -375,13 +385,13 @@ void BuilderWindow::Layout() {
     bool compact = (h < 740.0f);
     float headerH = compact ? 74.0f : ((page_ == NavPage::Project && w >= 890.0f) ? 108.0f : 78.0f);
     rHeader_ = D2D1::RectF(sx, 14.0f, sx + sw, 14.0f + headerH);
-    rBadge_ = D2D1::RectF(sx + sw - 196.0f, 24.0f, sx + sw, 56.0f);
-    rHero_ = D2D1::RectF(sx + sw - 370.0f, 4.0f, sx + sw - 208.0f, 14.0f + headerH);
+    rBadge_ = D2D1::RectF(sx + sw - 212.0f, 24.0f, sx + sw, 56.0f);
+    rHero_ = D2D1::RectF(sx + sw - 386.0f, 4.0f, sx + sw - 224.0f, 14.0f + headerH);
 
     float topCards = rHeader_.bottom + 8.0f;
     float bottomCards = h - 18.0f;
     float gap = 12.0f;
-    float leftW = std::max(365.0f, (sw - gap) * 0.50f);
+    float leftW = std::max(350.0f, (sw - gap) * 0.50f);
     rLeftCard_ = D2D1::RectF(sx, topCards, sx + leftW, bottomCards);
     rRightCard_ = D2D1::RectF(sx + leftW + gap, topCards, sx + sw, bottomCards);
 
@@ -391,53 +401,83 @@ void BuilderWindow::Layout() {
     float lw = lr - lx;
     float py = rLeftCard_.top + 14.0f;
 
-    float secStep = compact ? 52.0f : 62.0f;
     float ySource = py + (compact ? 26.0f : 42.0f);
-    rSourceBox_ = D2D1::RectF(lx, ySource, lr - 94.0f, ySource + 33.0f);
-    rSourceBrowse_ = D2D1::RectF(lr - 88.0f, ySource, lr, ySource + 33.0f);
+    rSourceBox_ = D2D1::RectF(lx, ySource, lr - 94.0f, ySource + 32.0f);
+    rSourceBrowse_ = D2D1::RectF(lr - 88.0f, ySource, lr, ySource + 32.0f);
 
-    float yChooser = ySource + (compact ? 56.0f : 60.0f);
-    rChooseFolder_ = D2D1::RectF(lx, yChooser, lx + 142.0f, yChooser + 36.0f);
-    rChooseHtml_ = D2D1::RectF(lx + 150.0f, yChooser, lx + 286.0f, yChooser + 36.0f);
+    float yChooser = rSourceBox_.bottom + (compact ? 22.0f : 24.0f);
+    rChooseFolder_ = D2D1::RectF(lx, yChooser, lx + 142.0f, yChooser + 32.0f);
+    rChooseHtml_ = D2D1::RectF(lx + 150.0f, yChooser, lx + 286.0f, yChooser + 32.0f);
 
-    float yIdentity = yChooser + (compact ? 52.0f : 58.0f);
+    float sep1 = rChooseFolder_.bottom + (compact ? 7.0f : 9.0f);
     float colW = (lw - 10.0f) * 0.5f;
-    float yName = yIdentity + (compact ? 42.0f : 58.0f);
-    rNameBox_ = D2D1::RectF(lx, yName, lx + colW, yName + 33.0f);
-    rPackageBox_ = D2D1::RectF(lx + colW + 10.0f, yName, lr, yName + 33.0f);
+    float yName = sep1 + 5.0f + (compact ? 42.0f : 58.0f);
+    rNameBox_ = D2D1::RectF(lx, yName, lx + colW, yName + 32.0f);
+    rPackageBox_ = D2D1::RectF(lx + colW + 10.0f, yName, lr, yName + 32.0f);
 
-    float yVer = yName + secStep;
-    rVersionBox_ = D2D1::RectF(lx, yVer, lx + colW, yVer + 33.0f);
-    rCodeBox_ = D2D1::RectF(lx + colW + 10.0f, yVer, lr, yVer + 33.0f);
+    float yVer = yName + (compact ? 52.0f : 58.0f);
+    rVersionBox_ = D2D1::RectF(lx, yVer, lx + colW, yVer + 32.0f);
+    rCodeBox_ = D2D1::RectF(lx + colW + 10.0f, yVer, lr, yVer + 32.0f);
 
-    float yExport = yVer + (compact ? 48.0f : 54.0f);
-    float yKind = yExport + (compact ? 42.0f : 58.0f);
-    rBuildTypeDrop_ = D2D1::RectF(lx, yKind, lx + colW, yKind + 34.0f);
-    rAdvancedBtn_ = D2D1::RectF(lr - 168.0f, yKind, lr, yKind + 34.0f);
+    float yIcon = rVersionBox_.bottom + (compact ? 8.0f : 10.0f);
+    rIconPreview_ = D2D1::RectF(lx, yIcon, lx + 46.0f, yIcon + 46.0f);
+    rDefaultIconBtn_ = D2D1::RectF(lr - 76.0f, yIcon + 7.0f, lr, yIcon + 39.0f);
+    rChooseIconBtn_ = D2D1::RectF(rDefaultIconBtn_.left - 108.0f, yIcon + 7.0f, rDefaultIconBtn_.left - 6.0f, yIcon + 39.0f);
 
-    float yOut = yKind + (compact ? 54.0f : 60.0f);
-    rOutputBox_ = D2D1::RectF(lx, yOut, lr - 94.0f, yOut + 33.0f);
-    rOutputBrowse_ = D2D1::RectF(lr - 88.0f, yOut, lr, yOut + 33.0f);
+    float sep2 = rIconPreview_.bottom + (compact ? 8.0f : 10.0f);
+    float yKind = sep2 + 5.0f + (compact ? 42.0f : 58.0f);
+    rBuildTypeDrop_ = D2D1::RectF(lx, yKind, lx + colW, yKind + 32.0f);
+    rAdvancedBtn_ = D2D1::RectF(lr - std::min(168.0f, colW), yKind, lr, yKind + 32.0f);
 
-    float yBuild = rLeftCard_.bottom - 56.0f;
-    rBuildBtn_ = D2D1::RectF(lx, yBuild, lx + colW, yBuild + 40.0f);
+    float yOut = yKind + (compact ? 52.0f : 58.0f);
+    rOutputBox_ = D2D1::RectF(lx, yOut, lr - 94.0f, yOut + 32.0f);
+    rOutputBrowse_ = D2D1::RectF(lr - 88.0f, yOut, lr, yOut + 32.0f);
 
-    // Build tools page inside rLeftCard_
-    float ty = rLeftCard_.top + 64.0f;
+    float yBuild = rLeftCard_.bottom - 52.0f;
+    rBuildBtn_ = D2D1::RectF(lx, yBuild, lx + colW, yBuild + 38.0f);
+
+    // Build tools page inside rLeftCard_ (strictly sequential top-down flow)
+    float ty = rLeftCard_.top + 14.0f;
+    ty += 26.0f; // Heading "Tool locations"
+    yToolsSub_ = ty;
+    ty += 26.0f; // "Platform 34..." + detectedToolsText_
+
+    ty += 20.0f; // "Existing JDK folder" label
     rJavaBox_ = D2D1::RectF(lx, ty, lr - 94.0f, ty + 33.0f);
     rJavaBrowse_ = D2D1::RectF(lr - 88.0f, ty, lr, ty + 33.0f);
-    ty += 62.0f;
+    ty += 41.0f;
+
+    ty += 20.0f; // "Existing Android SDK folder" label
     rSdkBox_ = D2D1::RectF(lx, ty, lr - 94.0f, ty + 33.0f);
     rSdkBrowse_ = D2D1::RectF(lr - 88.0f, ty, lr, ty + 33.0f);
-    ty += 62.0f;
+    ty += 41.0f;
+
+    ty += 20.0f; // "Download missing tools to" label
     rManagedBox_ = D2D1::RectF(lx, ty, lr - 94.0f, ty + 33.0f);
     rManagedBrowse_ = D2D1::RectF(lr - 88.0f, ty, lr, ty + 33.0f);
+    ty += 40.0f;
 
-    float yAuto = ty + 84.0f;
-    rReadLicense_ = D2D1::RectF(lx, yAuto, lx + 190.0f, yAuto + 34.0f);
-    rAcceptLicense_ = D2D1::RectF(lx, yAuto + 44.0f, lr, yAuto + 70.0f);
-    rDownloadTools_ = D2D1::RectF(lx, rLeftCard_.bottom - 56.0f, lx + 196.0f, rLeftCard_.bottom - 16.0f);
-    rUsePaths_ = D2D1::RectF(lr - 140.0f, rLeftCard_.bottom - 56.0f, lr, rLeftCard_.bottom - 16.0f);
+    yToolsHint_ = ty;
+    ty += 18.0f;
+    yToolsEnv_ = ty;
+    ty += 22.0f;
+    yToolsDiv_ = ty;
+    ty += 12.0f;
+    yToolsAutoHdr_ = ty;
+    ty += 28.0f;
+
+    rReadLicense_ = D2D1::RectF(lx, ty, lx + 196.0f, ty + 34.0f);
+    ty += 42.0f;
+    rAcceptLicense_ = D2D1::RectF(lx, ty, lr, ty + 26.0f);
+
+    float yToolsBtn = std::max(ty + 34.0f, rLeftCard_.bottom - 54.0f);
+    float btnGap = 8.0f;
+    float availBtnW = lw - btnGap * 2.0f;
+    float wDl = std::floor(availBtnW * 0.44f);
+    float wScan = std::floor(availBtnW * 0.23f);
+    rDownloadTools_ = D2D1::RectF(lx, yToolsBtn, lx + wDl, yToolsBtn + 38.0f);
+    rScanPc_ = D2D1::RectF(rDownloadTools_.right + btnGap, yToolsBtn, rDownloadTools_.right + btnGap + wScan, yToolsBtn + 38.0f);
+    rUsePaths_ = D2D1::RectF(rScanPc_.right + btnGap, yToolsBtn, lr, yToolsBtn + 38.0f);
 
     // History page inside rLeftCard_
     rHistoryTable_ = D2D1::RectF(lx, rLeftCard_.top + 50.0f, lr, rLeftCard_.bottom - 94.0f);
@@ -456,11 +496,24 @@ void BuilderWindow::Layout() {
     rCopyLog_ = D2D1::RectF(rr - 80.0f, ry - 2.0f, rr, ry + 32.0f);
     rOpenLog_ = D2D1::RectF(rr - 208.0f, ry - 2.0f, rr - 86.0f, ry + 32.0f);
 
-    bool working = (running_ || installing_);
-    float statusH = working ? 82.0f : 66.0f;
+    bool working = (running_ || installing_ || scanning_ || testingAdb_);
+    bool showTestBtn = (!lastBuiltApk_.empty() && !adbPath_.empty());
+    bool stackStatusButtons = showTestBtn && ((rr - rx) < 460.0f);
+    float statusH = stackStatusButtons ? (working ? 118.0f : 102.0f) : (working ? 82.0f : 66.0f);
     rStatusCard_ = D2D1::RectF(rx, rRightCard_.bottom - 14.0f - statusH, rr, rRightCard_.bottom - 14.0f);
-    rOpenOutput_ = D2D1::RectF(rStatusCard_.right - 130.0f, rStatusCard_.top + 14.0f,
-                               rStatusCard_.right - 10.0f, rStatusCard_.top + 50.0f);
+    if (stackStatusButtons) {
+        float btnTop = rStatusCard_.top + 56.0f;
+        rOpenOutput_ = D2D1::RectF(rStatusCard_.right - 138.0f, btnTop,
+                                   rStatusCard_.right - 10.0f, btnTop + 34.0f);
+        rTestPhone_ = D2D1::RectF(rOpenOutput_.left - 138.0f, btnTop,
+                                  rOpenOutput_.left - 8.0f, btnTop + 34.0f);
+    } else {
+        rOpenOutput_ = D2D1::RectF(rStatusCard_.right - 138.0f, rStatusCard_.top + 14.0f,
+                                   rStatusCard_.right - 10.0f, rStatusCard_.top + 50.0f);
+        rTestPhone_ = showTestBtn
+            ? D2D1::RectF(rOpenOutput_.left - 136.0f, rStatusCard_.top + 14.0f, rOpenOutput_.left - 8.0f, rStatusCard_.top + 50.0f)
+            : D2D1::RectF(rOpenOutput_.left, rStatusCard_.top + 14.0f, rOpenOutput_.left, rStatusCard_.top + 50.0f);
+    }
     rProgressBar_ = D2D1::RectF(rStatusCard_.left + 10.0f, rStatusCard_.bottom - 14.0f,
                                 rStatusCard_.right - 10.0f, rStatusCard_.bottom - 7.0f);
 
@@ -515,6 +568,8 @@ void BuilderWindow::Layout() {
         hitTargets_.push_back({kHitSourceBrowse, rSourceBrowse_, true});
         hitTargets_.push_back({kHitChooseFolder, rChooseFolder_, true});
         hitTargets_.push_back({kHitChooseHtml, rChooseHtml_, true});
+        hitTargets_.push_back({kHitChooseIcon, rChooseIconBtn_, true});
+        if (!advanced_.icon.empty()) hitTargets_.push_back({kHitDefaultIcon, rDefaultIconBtn_, true});
         hitTargets_.push_back({kHitBuildType, rBuildTypeDrop_, true});
         hitTargets_.push_back({kHitAdvanced, rAdvancedBtn_, true});
         if (!projectOnly_) hitTargets_.push_back({kHitOutputBrowse, rOutputBrowse_, true});
@@ -527,6 +582,7 @@ void BuilderWindow::Layout() {
         hitTargets_.push_back({kHitAcceptLicense, rAcceptLicense_, true});
         if (!working) {
             hitTargets_.push_back({kHitDownloadTools, rDownloadTools_, true});
+            hitTargets_.push_back({kHitScanPc, rScanPc_, true});
             hitTargets_.push_back({kHitUsePaths, rUsePaths_, true});
         }
     } else if (page_ == NavPage::BuildHistory) {
@@ -545,6 +601,9 @@ void BuilderWindow::Layout() {
     hitTargets_.push_back({kHitCopyLog, rCopyLog_, true});
     if (!previewPath_.empty()) {
         hitTargets_.push_back({kHitReturnLive, rReturnLive_, true});
+    }
+    if (!lastBuiltApk_.empty() && !adbPath_.empty() && !working) {
+        hitTargets_.push_back({kHitTestPhone, rTestPhone_, true});
     }
     if (!lastOutput_.empty()) {
         hitTargets_.push_back({kHitOpenOutput, rOpenOutput_, true});
@@ -670,14 +729,14 @@ void BuilderWindow::Paint(HDC targetDc) {
                             D2D1::RectF(titleX, titleY, titleX + mainW + 6.0f, titleY + 42.0f), c.ink.d2d,
                             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
         theme_.DrawTextLine(rt_, titleAccent, theme_.TitleFont(),
-                            D2D1::RectF(titleX + mainW, titleY, rHeader_.right - 210.0f, titleY + 42.0f),
+                            D2D1::RectF(titleX + mainW, titleY, rHeader_.right - 224.0f, titleY + 42.0f),
                             c.link.d2d);
     } else {
         theme_.DrawTextLine(rt_, titleMain, theme_.TitleFont(),
-                            D2D1::RectF(titleX, titleY, rHeader_.right - 210.0f, titleY + 42.0f), c.ink.d2d);
+                            D2D1::RectF(titleX, titleY, rHeader_.right - 224.0f, titleY + 42.0f), c.ink.d2d);
     }
     theme_.DrawTextLine(rt_, subtitle, theme_.BodyFont(),
-                        D2D1::RectF(titleX, titleY + 42.0f, rHeader_.right - 210.0f, titleY + 64.0f), c.muted.d2d);
+                        D2D1::RectF(titleX, titleY + 42.0f, rHeader_.right - 224.0f, titleY + 64.0f), c.muted.d2d);
 
     float wDips = DipsX(rc.right);
     float hDips = DipsX(rc.bottom);
@@ -693,9 +752,9 @@ void BuilderWindow::Paint(HDC targetDc) {
         rt_->DrawBitmap(heroBitmap_, D2D1::RectF(dx, dy, dx + drawW, dy + drawH));
     }
 
-    D2D1_COLOR_F badgeBg = installing_ ? c.surface.d2d : (detected_.Ready() ? c.successBg.d2d : c.warningBg.d2d);
-    D2D1_COLOR_F badgeFg = installing_ ? c.ink.d2d : (detected_.Ready() ? c.success.d2d : c.warning.d2d);
-    theme_.DrawBadge(rt_, rBadge_, toolBadgeText_, badgeBg, badgeFg, !installing_ && detected_.Ready());
+    D2D1_COLOR_F badgeBg = (installing_ || scanning_) ? c.surface.d2d : (detected_.Ready() ? c.successBg.d2d : c.warningBg.d2d);
+    D2D1_COLOR_F badgeFg = (installing_ || scanning_) ? c.ink.d2d : (detected_.Ready() ? c.success.d2d : c.warning.d2d);
+    theme_.DrawBadge(rt_, rBadge_, toolBadgeText_, badgeBg, badgeFg, !(installing_ || scanning_) && detected_.Ready());
 
     // 3. Main Cards
     theme_.DrawRoundedBox(rt_, rLeftCard_, 13.0f, c.panel.d2d, c.line.d2d, 1.0f);
@@ -722,7 +781,7 @@ void BuilderWindow::Paint(HDC targetDc) {
 
     float lx = rLeftCard_.left + 16.0f;
     float lr = rLeftCard_.right - 16.0f;
-    bool working = (running_ || installing_);
+    bool working = (running_ || installing_ || scanning_ || testingAdb_);
 
     if (page_ == NavPage::Project) {
         float py = rLeftCard_.top + 14.0f;
@@ -760,7 +819,42 @@ void BuilderWindow::Paint(HDC targetDc) {
         drawIconFieldBox(rVersionBox_, editVersion_, IconId::File);
         drawIconFieldBox(rCodeBox_, editCode_, IconId::Code);
 
-        float sep2 = rVersionBox_.bottom + 8.0f;
+        // App icon live preview row
+        {
+            std::wstring desiredIcon = (!advanced_.icon.empty() && FileExists(advanced_.icon))
+                ? advanced_.icon : defaultIconPath_;
+            if (!desiredIcon.empty() && desiredIcon != iconPreviewLoadedPath_) {
+                if (iconPreviewBitmap_) { iconPreviewBitmap_->Release(); iconPreviewBitmap_ = nullptr; }
+                iconPreviewBitmap_ = theme_.LoadSquareBitmapFromFile(rt_, desiredIcon, 96);
+                iconPreviewLoadedPath_ = desiredIcon;
+            }
+            theme_.DrawRoundedBox(rt_, rIconPreview_, 10.0f, c.field.d2d, c.line.d2d, 1.0f);
+            if (iconPreviewBitmap_) {
+                D2D1_RECT_F padIcon{
+                    rIconPreview_.left + 3.0f, rIconPreview_.top + 3.0f,
+                    rIconPreview_.right - 3.0f, rIconPreview_.bottom - 3.0f
+                };
+                rt_->DrawBitmap(iconPreviewBitmap_, padIcon);
+            }
+            float textLeft = rIconPreview_.right + 10.0f;
+            float textRight = rChooseIconBtn_.left - 8.0f;
+            bool isCustom = !advanced_.icon.empty();
+            theme_.DrawTextLine(rt_, L"App icon", theme_.BodyBoldFont(),
+                                D2D1::RectF(textLeft, rIconPreview_.top + 4.0f, textRight, rIconPreview_.top + 24.0f),
+                                c.ink.d2d);
+            std::wstring sub = isCustom
+                ? (customIconLabel_.empty() ? FileNameOnly(advanced_.icon) : customIconLabel_)
+                : L"Default SanStudio icon";
+            theme_.DrawTextLine(rt_, sub, theme_.BodySmallFont(),
+                                D2D1::RectF(textLeft, rIconPreview_.top + 24.0f, textRight, rIconPreview_.top + 42.0f),
+                                isCustom ? c.success.d2d : c.muted.d2d);
+            theme_.DrawButton(rt_, ButtonVisual{rChooseIconBtn_, L"Choose icon", IconId::Folder, false, true,
+                                                hoverId_ == kHitChooseIcon, pressedId_ == kHitChooseIcon});
+            theme_.DrawButton(rt_, ButtonVisual{rDefaultIconBtn_, L"Default", IconId::Check, false, isCustom,
+                                                hoverId_ == kHitDefaultIcon, pressedId_ == kHitDefaultIcon});
+        }
+
+        float sep2 = rIconPreview_.bottom + (compact ? 8.0f : 10.0f);
         {
             ID2D1SolidColorBrush* lb = nullptr;
             if (SUCCEEDED(rt_->CreateSolidColorBrush(c.line.d2d, &lb))) {
@@ -768,7 +862,7 @@ void BuilderWindow::Paint(HDC targetDc) {
                 lb->Release();
             }
         }
-        drawSectionHeading(lx, sep2 + 6.0f, IconId::Package, L"Export", L"Choose an APK or an Android Studio project.");
+        drawSectionHeading(lx, sep2 + 5.0f, IconId::Package, L"Export", L"Choose an APK or an Android Studio project.");
         theme_.DrawTextLine(rt_, L"Build type", theme_.BodyFont(),
                             D2D1::RectF(rBuildTypeDrop_.left, rBuildTypeDrop_.top - 20.0f, rBuildTypeDrop_.right, rBuildTypeDrop_.top - 2.0f),
                             c.ink.d2d);
@@ -805,16 +899,17 @@ void BuilderWindow::Paint(HDC targetDc) {
                             c.muted.d2d, DWRITE_TEXT_ALIGNMENT_TRAILING);
     } else if (page_ == NavPage::BuildTools) {
         theme_.DrawTextLine(rt_, L"Tool locations", theme_.HeadingFont(),
-                            D2D1::RectF(lx, rLeftCard_.top + 12.0f, lr, rLeftCard_.top + 34.0f), c.ink.d2d);
+                            D2D1::RectF(lx, rLeftCard_.top + 14.0f, lr, rLeftCard_.top + 38.0f), c.ink.d2d);
+        float midX = lx + (lr - lx) * 0.50f;
         theme_.DrawTextLine(rt_, std::wstring(L"Platform 34, Build Tools ") + kBuildTools, theme_.BodySmallFont(),
-                            D2D1::RectF(lx, rLeftCard_.top + 36.0f, lx + 220.0f, rLeftCard_.top + 54.0f), c.muted.d2d);
+                            D2D1::RectF(lx, yToolsSub_, midX - 4.0f, yToolsSub_ + 18.0f), c.muted.d2d);
         theme_.DrawTextLine(rt_, detectedToolsText_, theme_.BodySmallFont(),
-                            D2D1::RectF(lx + 180.0f, rLeftCard_.top + 36.0f, lr, rLeftCard_.top + 54.0f),
-                            c.muted.d2d, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                            D2D1::RectF(midX + 4.0f, yToolsSub_, lr, yToolsSub_ + 18.0f),
+                            detected_.Ready() ? c.success.d2d : c.warning.d2d, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
         auto drawToolRow = [&](const wchar_t* label, const D2D1_RECT_F& box, const D2D1_RECT_F& browse, HWND edit, int hitId) {
             theme_.DrawTextLine(rt_, label, theme_.BodyFont(),
-                                D2D1::RectF(box.left, box.top - 22.0f, box.right, box.top - 2.0f), c.ink.d2d);
+                                D2D1::RectF(box.left, box.top - 20.0f, box.right, box.top - 2.0f), c.ink.d2d);
             drawIconFieldBox(box, edit, IconId::Folder, false);
             theme_.DrawButton(rt_, ButtonVisual{browse, L"Browse", IconId::Folder, false, true,
                                                 hoverId_ == hitId, pressedId_ == hitId});
@@ -825,23 +920,33 @@ void BuilderWindow::Paint(HDC targetDc) {
 
         theme_.DrawTextLine(rt_, L"Leave existing paths blank to detect installed tools automatically.",
                             theme_.BodySmallFont(),
-                            D2D1::RectF(lx, rManagedBox_.bottom + 8.0f, lr, rManagedBox_.bottom + 26.0f), c.muted.d2d);
+                            D2D1::RectF(lx, yToolsHint_, lr, yToolsHint_ + 18.0f), c.muted.d2d);
+        if (detected_.Ready()) {
+            theme_.DrawTextLine(rt_,
+                                envVarsSynced_
+                                    ? L"User env vars synced: JAVA_HOME, ANDROID_HOME, ANDROID_SDK_ROOT"
+                                    : L"User env vars will sync when saved.",
+                                theme_.BodySmallFont(),
+                                D2D1::RectF(lx, yToolsEnv_, lr, yToolsEnv_ + 18.0f),
+                                envVarsSynced_ ? c.success.d2d : c.muted.d2d);
+        }
         {
             ID2D1SolidColorBrush* lb = nullptr;
             if (SUCCEEDED(rt_->CreateSolidColorBrush(c.line.d2d, &lb))) {
-                float sy = rManagedBox_.bottom + 34.0f;
-                rt_->DrawLine(D2D1::Point2F(lx, sy), D2D1::Point2F(lr, sy), lb, 1.0f);
+                rt_->DrawLine(D2D1::Point2F(lx, yToolsDiv_), D2D1::Point2F(lr, yToolsDiv_), lb, 1.0f);
                 lb->Release();
             }
         }
         theme_.DrawTextLine(rt_, L"Automatic setup", theme_.HeadingFont(),
-                            D2D1::RectF(lx, rReadLicense_.top - 32.0f, lr, rReadLicense_.top - 8.0f), c.ink.d2d);
+                            D2D1::RectF(lx, yToolsAutoHdr_, lr, yToolsAutoHdr_ + 24.0f), c.ink.d2d);
         theme_.DrawButton(rt_, ButtonVisual{rReadLicense_, L"Read Android SDK license", IconId::External, false, true,
                                             hoverId_ == kHitReadLicense, pressedId_ == kHitReadLicense});
         theme_.DrawCheckbox(rt_, rAcceptLicense_, L"I accept the Android SDK license for these downloads.",
                             acceptedLicense_, hoverId_ == kHitAcceptLicense);
         theme_.DrawButton(rt_, ButtonVisual{rDownloadTools_, L"Download missing tools", IconId::Tools, false, !working,
                                             hoverId_ == kHitDownloadTools, pressedId_ == kHitDownloadTools, false, true});
+        theme_.DrawButton(rt_, ButtonVisual{rScanPc_, L"Scan PC", IconId::Folder, false, !working,
+                                            hoverId_ == kHitScanPc, pressedId_ == kHitScanPc});
         theme_.DrawButton(rt_, ButtonVisual{rUsePaths_, L"Use these paths", IconId::Check, false, !working,
                                             hoverId_ == kHitUsePaths, pressedId_ == kHitUsePaths});
     } else if (page_ == NavPage::BuildHistory) {
@@ -913,8 +1018,17 @@ void BuilderWindow::Paint(HDC targetDc) {
                             D2D1::RectF(lx, rSetLight_.bottom + 32.0f, lr, rSetLight_.bottom + 56.0f), c.ink.d2d);
         theme_.DrawCheckbox(rt_, rSetLowMem_, L"Use low-memory builds by default",
                             advanced_.lowMemory, hoverId_ == kHitSetLowMem);
-        theme_.DrawTextLine(rt_, L"Uses a 1 GiB Gradle heap and one worker.", theme_.BodySmallFont(),
+        theme_.DrawTextLine(rt_, L"Uses a 1 GiB Gradle heap and 1 worker (disables parallel builds).", theme_.BodySmallFont(),
                             D2D1::RectF(lx, rSetLowMem_.bottom + 6.0f, lr, rSetLowMem_.bottom + 24.0f), c.muted.d2d);
+        {
+            double gb = static_cast<double>(hardware_.totalRamMb) / 1024.0;
+            wchar_t hwLine[160]{};
+            swprintf_s(hwLine, L"Detected system: %.1f GB RAM, %u CPU cores%s",
+                       gb, hardware_.cpuCores,
+                       hardware_.lowSpec ? L" (low-spec preset recommended)" : L"");
+            theme_.DrawTextLine(rt_, hwLine, theme_.BodySmallFont(),
+                                D2D1::RectF(lx, rSetLowMem_.bottom + 28.0f, lr, rSetLowMem_.bottom + 46.0f), c.link.d2d);
+        }
     }
 
     // 4. Right Build Output Panel
@@ -951,12 +1065,21 @@ void BuilderWindow::Paint(HDC targetDc) {
     theme_.DrawIcon(rt_, IconId::Package,
                     D2D1::RectF(rStatusCard_.left + 10.0f, rStatusCard_.top + 18.0f, rStatusCard_.left + 35.0f, rStatusCard_.top + 43.0f),
                     c.success.d2d, 1.85f);
+    bool stacked = (!lastBuiltApk_.empty() && !adbPath_.empty() &&
+                    ((rStatusCard_.right - rStatusCard_.left) < 460.0f));
+    float statusRight = stacked
+        ? (rStatusCard_.right - 12.0f)
+        : ((!lastBuiltApk_.empty() && !adbPath_.empty()) ? rTestPhone_.left : rOpenOutput_.left);
     theme_.DrawTextLine(rt_, statusText_, theme_.BodyBoldFont(),
-                        D2D1::RectF(rStatusCard_.left + 44.0f, rStatusCard_.top + 10.0f, rOpenOutput_.left - 8.0f, rStatusCard_.top + 32.0f),
+                        D2D1::RectF(rStatusCard_.left + 44.0f, rStatusCard_.top + 10.0f, statusRight - 8.0f, rStatusCard_.top + 32.0f),
                         c.ink.d2d);
     theme_.DrawTextLine(rt_, detailText_, theme_.BodySmallFont(),
-                        D2D1::RectF(rStatusCard_.left + 44.0f, rStatusCard_.top + 32.0f, rOpenOutput_.left - 8.0f, rStatusCard_.top + 54.0f),
+                        D2D1::RectF(rStatusCard_.left + 44.0f, rStatusCard_.top + 32.0f, statusRight - 8.0f, rStatusCard_.top + 54.0f),
                         c.muted.d2d);
+    if (!lastBuiltApk_.empty() && !adbPath_.empty()) {
+        theme_.DrawButton(rt_, ButtonVisual{rTestPhone_, L"Test on phone", IconId::Rocket, false, !working,
+                                            hoverId_ == kHitTestPhone, pressedId_ == kHitTestPhone});
+    }
     theme_.DrawButton(rt_, ButtonVisual{rOpenOutput_, L"Open output", IconId::External, true, !lastOutput_.empty(),
                                         hoverId_ == kHitOpenOutput, pressedId_ == kHitOpenOutput});
 
@@ -1022,6 +1145,64 @@ void BuilderWindow::UseSource(const std::wstring& path) {
     UpdateSourceHint();
 }
 
+void BuilderWindow::RefreshIconPreview() {
+    iconPreviewLoadedPath_.clear();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::ImportCustomIcon() {
+    std::wstring picked;
+    if (!BrowseForOpenFile(
+            hwnd_,
+            L"Choose an app icon image",
+            L"Image files (*.png;*.jpg;*.jpeg;*.ico;*.webp;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.ico;*.webp;*.bmp;*.gif\0All files (*.*)\0*.*\0",
+            picked)) {
+        return;
+    }
+    std::wstring cacheDir = IconCacheDir();
+    std::wstring outPng = JoinPath(cacheDir, L"app_icon.png");
+    std::wstring outIco = JoinPath(cacheDir, L"app_icon.ico");
+    std::wstring err;
+    if (!ConvertAnyImageToAppIcon(picked, outPng, outIco, err)) {
+        MessageBoxW(hwnd_, err.c_str(), L"Icon conversion", MB_OK | MB_ICONERROR);
+        return;
+    }
+    advanced_.icon = outPng;
+    customIcoPath_ = outIco;
+    customIconLabel_ = FileNameOnly(picked) + L" (PNG + .ICO)";
+    AppendLiveLog(L"Converted app icon to 512x512 PNG and multi-size .ICO: " + outIco + L"\n");
+    RefreshIconPreview();
+}
+
+void BuilderWindow::ResetDefaultIcon() {
+    advanced_.icon.clear();
+    customIcoPath_.clear();
+    customIconLabel_.clear();
+    RefreshIconPreview();
+}
+
+void BuilderWindow::PromptAppIcon() {
+    AppIconDialogParams params{};
+    params.appName = Trim(GetCtrlText(editName_));
+    params.defaultPngPath = defaultIconPath_;
+    params.customPngPath = advanced_.icon;
+    params.customIcoPath = customIcoPath_;
+    params.sourceLabel = customIconLabel_;
+    params.usingDefault = advanced_.icon.empty();
+
+    if (ShowAppIconDialog(hwnd_, theme_, params)) {
+        if (params.usingDefault) {
+            ResetDefaultIcon();
+        } else {
+            advanced_.icon = params.customPngPath;
+            customIcoPath_ = params.customIcoPath;
+            customIconLabel_ = params.sourceLabel + L" (PNG + .ICO)";
+            AppendLiveLog(L"App icon ready (PNG + .ICO): " + customIcoPath_ + L"\n");
+            RefreshIconPreview();
+        }
+    }
+}
+
 void BuilderWindow::UpdateSourceHint() {
     std::wstring val = Trim(GetCtrlText(editSource_));
     if (val.empty()) {
@@ -1060,8 +1241,12 @@ void BuilderWindow::UpdateExportMode() {
 
 void BuilderWindow::RefreshTools() {
     detected_ = DetectTools(preferences_, baseDir_);
+    adbPath_ = detected_.HasSdk() ? FindAdbExecutable(detected_.sdkPath) : FindAdbExecutable(L"");
+    envVarsSynced_ = detected_.Ready() && AreUserEnvVarsSynced(detected_.javaPath, detected_.sdkPath);
     if (installing_) {
         toolBadgeText_ = L"Installing Android tools";
+    } else if (scanning_) {
+        toolBadgeText_ = L"Scanning PC for tools";
     } else if (detected_.Ready()) {
         toolBadgeText_ = L"Android tools ready";
     } else {
@@ -1077,14 +1262,132 @@ void BuilderWindow::RefreshTools() {
     } else {
         detectedToolsText_ = L"JDK and SDK needed.";
     }
+    if (editJava_) {
+        std::wstring cue = detected_.HasJava() ? (L"Auto-detected: " + detected_.javaPath) : L"Auto-detect or browse JDK 17 folder";
+        SendMessageW(editJava_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
+    }
+    if (editSdk_) {
+        std::wstring cue = detected_.HasSdk() ? (L"Auto-detected: " + detected_.sdkPath) : L"Auto-detect or browse Android SDK folder";
+        SendMessageW(editSdk_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
+    }
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void BuilderWindow::OfferSetup() {
-    if (!running_ && !installing_ && !detected_.Ready()) {
-        statusText_ = L"Android tools need setup";
-        detailText_ = L"Set up Java and the SDK before building an APK.";
+void BuilderWindow::EnsureEnvVarsSynced(bool announce) {
+    if (!detected_.Ready()) return;
+    if (AreUserEnvVarsSynced(detected_.javaPath, detected_.sdkPath)) {
+        envVarsSynced_ = true;
+        return;
+    }
+    std::wstring err;
+    if (SyncUserEnvironmentVariables(detected_.javaPath, detected_.sdkPath, err)) {
+        envVarsSynced_ = true;
+        if (announce) {
+            AppendLiveLog(L"Synced user environment variables (JAVA_HOME, ANDROID_HOME, ANDROID_SDK_ROOT).\n");
+        }
+    } else if (announce) {
+        AppendLiveLog(L"[ERROR] " + err + L"\n");
+    }
+}
+
+void BuilderWindow::TriggerPcScan(bool buildAfterIfReady, bool offerQuickSetupIfMissing) {
+    if (running_ || installing_ || scanning_) return;
+    scanning_ = true;
+    autoBuildAfterScan_ = buildAfterIfReady;
+    pendingOfferQuickSetup_ = offerQuickSetupIfMissing;
+    RefreshTools();
+    statusText_ = L"Scanning PC for tools";
+    detailText_ = L"Checking C:\\, D:\\, Downloads, and installed SDK/JDK folders...";
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    StartDeepToolScanThread(hwnd_, baseDir_, preferences_);
+}
+
+void BuilderWindow::OnScanDone(const ScanResult& res) {
+    scanning_ = false;
+    bool updated = false;
+    if (!res.javaPath.empty() && preferences_[L"java"] != res.javaPath) {
+        preferences_[L"java"] = res.javaPath;
+        SetWindowTextW(editJava_, res.javaPath.c_str());
+        updated = true;
+    }
+    if (!res.sdkPath.empty() && preferences_[L"sdk"] != res.sdkPath) {
+        preferences_[L"sdk"] = res.sdkPath;
+        SetWindowTextW(editSdk_, res.sdkPath.c_str());
+        updated = true;
+    }
+    if (updated) {
+        std::wstring err;
+        SavePreferences(preferences_, err);
+    }
+    RefreshTools();
+    if (detected_.Ready()) {
+        EnsureEnvVarsSynced(updated);
+        statusText_ = L"Android tools ready";
+        detailText_ = updated
+            ? L"Found Java & Android SDK automatically and synced environment variables."
+            : L"Ready to build your APK.";
+        if (updated) {
+            AppendLiveLog(L"Auto-detected JDK (" + detected_.javaPath + L") and SDK (" + detected_.sdkPath + L").\n");
+        }
+        bool shouldBuild = autoBuildAfterScan_;
+        autoBuildAfterScan_ = false;
+        pendingOfferQuickSetup_ = false;
+        Layout();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (shouldBuild) StartBuild();
+        return;
+    }
+
+    bool shouldOffer = pendingOfferQuickSetup_;
+    bool buildAfter = autoBuildAfterScan_;
+    autoBuildAfterScan_ = false;
+    pendingOfferQuickSetup_ = false;
+    statusText_ = L"Android tools need setup";
+    detailText_ = L"Click Build APK or use Build tools to auto-download Java & Android SDK.";
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (shouldOffer) {
+        PromptQuickSetup(buildAfter);
+    }
+}
+
+void BuilderWindow::PromptQuickSetup(bool buildAfterSetup) {
+    if (running_ || installing_ || scanning_) return;
+    QuickSetupParams params{};
+    params.hardware = hardware_;
+    params.hasJava = detected_.HasJava();
+    params.hasSdk = detected_.HasSdk();
+    params.buildAfterSetup = buildAfterSetup;
+    params.destination = preferences_[L"managed_root"].empty()
+        ? JoinPath(baseDir_, L".toolchain")
+        : preferences_[L"managed_root"];
+    params.acceptedLicense = acceptedLicense_;
+
+    QuickSetupAction act = ShowQuickSetupDialog(hwnd_, theme_, params);
+    acceptedLicense_ = params.acceptedLicense;
+    if (!params.destination.empty()) {
+        SetWindowTextW(editManaged_, params.destination.c_str());
+    }
+
+    if (act == QuickSetupAction::ScanPc) {
+        TriggerPcScan(buildAfterSetup, true);
+    } else if (act == QuickSetupAction::ManualPage) {
         ShowPage(NavPage::BuildTools);
+    } else if (act == QuickSetupAction::AutoInstall) {
+        autoBuildAfterSetup_ = buildAfterSetup;
+        ApplyToolSettings(true);
+    }
+}
+
+void BuilderWindow::OfferSetup() {
+    if (!running_ && !installing_ && !scanning_) {
+        if (detected_.Ready()) {
+            EnsureEnvVarsSynced(false);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        } else {
+            TriggerPcScan(false, true);
+        }
     }
 }
 
@@ -1189,10 +1492,21 @@ void BuilderWindow::AppendConsoleLine(const std::wstring& line) {
 }
 
 void BuilderWindow::StartBuild() {
-    if (running_ || installing_) return;
+    if (running_ || installing_ || scanning_ || testingAdb_) return;
     RefreshTools();
     if (!projectOnly_ && !detected_.Ready()) {
-        ShowPage(NavPage::BuildTools);
+        PromptQuickSetup(true);
+        return;
+    }
+    if (FindPythonExecutable().empty()) {
+        int res = MessageBoxW(
+            hwnd_,
+            L"Python 3.10 or later is required to package the APK. Open python.org to download it?",
+            L"Python required",
+            MB_YESNO | MB_ICONINFORMATION);
+        if (res == IDYES) {
+            OpenExternalUrl(L"https://www.python.org/downloads/");
+        }
         return;
     }
 
@@ -1206,6 +1520,9 @@ void BuilderWindow::StartBuild() {
     req.versionCode = Trim(GetCtrlText(editCode_));
     req.outputApk = Trim(GetCtrlText(editOutput_));
     req.advanced = advanced_;
+    if (req.advanced.icon.empty() && FileExists(defaultIconPath_)) {
+        req.advanced.icon = defaultIconPath_;
+    }
     req.projectOnly = projectOnly_;
     req.javaHome = detected_.javaPath;
     req.androidSdk = detected_.sdkPath;
@@ -1231,6 +1548,7 @@ void BuilderWindow::StartBuild() {
 
     running_ = true;
     lastOutput_.clear();
+    lastBuiltApk_.clear();
     statusText_ = L"Building";
     detailText_ = L"Follow progress in the build log.";
     liveLog_.clear();
@@ -1250,15 +1568,44 @@ void BuilderWindow::OnBuildDone(const BuildDonePayload& payload) {
     if (payload.exitCode == 0 && !payload.outputPath.empty() &&
         (FileExists(payload.outputPath) || DirExists(payload.outputPath))) {
         statusText_ = payload.projectOnly ? L"Project generated" : L"APK built successfully";
-        detailText_ = payload.outputPath;
-        lastOutput_ = payload.projectOnly ? payload.outputPath : ParentDir(payload.outputPath);
+        if (payload.projectOnly) {
+            detailText_ = payload.outputPath;
+            lastOutput_ = payload.outputPath;
+            lastBuiltApk_.clear();
+        } else {
+            lastOutput_ = ParentDir(payload.outputPath);
+            lastBuiltApk_ = payload.outputPath;
+            std::wstring verifyMsg;
+            VerifyBuiltApk(payload.outputPath, verifyMsg);
+            AppendLiveLog(verifyMsg + L"\n");
+            detailText_ = verifyMsg;
+        }
+        adbPath_ = FindAdbExecutable(detected_.sdkPath);
     } else {
         statusText_ = L"Build failed";
         detailText_ = L"Review the build log for the error and its context.";
+        lastBuiltApk_.clear();
     }
     if (page_ == NavPage::BuildHistory) RefreshHistory();
     Layout();
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void BuilderWindow::TestOnPhone() {
+    if (running_ || installing_ || scanning_ || testingAdb_) return;
+    if (lastBuiltApk_.empty() || !FileExists(lastBuiltApk_)) return;
+    if (adbPath_.empty()) {
+        MessageBoxW(hwnd_, L"ADB (platform-tools) was not found in your Android SDK.", L"Test on phone", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    testingAdb_ = true;
+    statusText_ = L"Installing on Android device";
+    detailText_ = L"Checking USB-connected device with ADB...";
+    progressPhase_ = 0.0f;
+    SetTimer(hwnd_, kTimerProgress, 35, nullptr);
+    Layout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    StartAdbInstallThread(hwnd_, adbPath_, lastBuiltApk_);
 }
 
 void BuilderWindow::ApplyToolSettings(bool install) {
@@ -1288,10 +1635,22 @@ void BuilderWindow::ApplyToolSettings(bool install) {
     RefreshTools();
 
     if (detected_.Ready()) {
+        EnsureEnvVarsSynced(true);
         statusText_ = L"Android tools ready";
         detailText_ = L"Open Project to build your APK.";
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (install) {
+        if (FindPythonExecutable().empty()) {
+            int res = MessageBoxW(
+                hwnd_,
+                L"Python 3.10 or later is required to download tools and run the builder. Open python.org now?",
+                L"Python required",
+                MB_YESNO | MB_ICONINFORMATION);
+            if (res == IDYES) {
+                OpenExternalUrl(L"https://www.python.org/downloads/");
+            }
+            return;
+        }
         installing_ = true;
         RefreshTools();
         statusText_ = L"Setting up Android tools";
@@ -1338,16 +1697,26 @@ void BuilderWindow::OnSetupDone(const SetupDonePayload& payload) {
         if (!SavePreferences(preferences_, err)) {
             AppendLiveLog(L"[ERROR] Tools installed, but preferences could not be saved: " + err + L"\n");
         }
+        RefreshTools();
+        EnsureEnvVarsSynced(true);
         statusText_ = L"Android tools ready";
         detailText_ = L"Choose your website and build an APK.";
     } else {
+        autoBuildAfterSetup_ = false;
         statusText_ = L"Tool setup did not finish";
         detailText_ = payload.error.empty() ? L"Review the setup log and retry from Build tools." : payload.error;
+        RefreshTools();
     }
-    RefreshTools();
     if (page_ == NavPage::BuildHistory) RefreshHistory();
     Layout();
     InvalidateRect(hwnd_, nullptr, FALSE);
+    if (payload.ok && autoBuildAfterSetup_) {
+        autoBuildAfterSetup_ = false;
+        ShowPage(NavPage::Project);
+        StartBuild();
+    } else {
+        autoBuildAfterSetup_ = false;
+    }
 }
 
 int BuilderWindow::HitTest(float x, float y) const {
@@ -1383,16 +1752,26 @@ void BuilderWindow::OnClick(int id) {
         case kHitSourceBrowse:
         case kHitChooseFolder: {
             std::wstring p;
-            if (BrowseForFolder(hwnd_, L"Choose the built website folder", p)) UseSource(p);
+            if (BrowseForFolder(hwnd_, L"Choose the built website folder", p)) {
+                UseSource(p);
+                PromptAppIcon();
+            }
             break;
         }
         case kHitChooseHtml: {
             std::wstring p;
             if (BrowseForOpenFile(hwnd_, L"Choose an HTML file", L"HTML files (*.html;*.htm)\0*.html;*.htm\0", p)) {
                 UseSource(p);
+                PromptAppIcon();
             }
             break;
         }
+        case kHitChooseIcon:
+            ImportCustomIcon();
+            break;
+        case kHitDefaultIcon:
+            ResetDefaultIcon();
+            break;
         case kHitBuildType: {
             HMENU menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING | (!projectOnly_ ? MF_CHECKED : 0), 1, L"Android APK");
@@ -1410,6 +1789,7 @@ void BuilderWindow::OnClick(int id) {
         case kHitAdvanced:
             if (ShowAdvancedDialog(hwnd_, theme_, advanced_)) {
                 UpdateSourceHint();
+                RefreshIconPreview();
             }
             break;
         case kHitOutputBrowse: {
@@ -1448,6 +1828,9 @@ void BuilderWindow::OnClick(int id) {
         case kHitDownloadTools:
             ApplyToolSettings(true);
             break;
+        case kHitScanPc:
+            TriggerPcScan(false, false);
+            break;
         case kHitUsePaths:
             ApplyToolSettings(false);
             break;
@@ -1483,6 +1866,9 @@ void BuilderWindow::OnClick(int id) {
         }
         case kHitReturnLive:
             ShowLiveLog();
+            break;
+        case kHitTestPhone:
+            TestOnPhone();
             break;
         case kHitOpenOutput: {
             std::wstring err;
@@ -1653,6 +2039,7 @@ LRESULT BuilderWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (DragQueryFileW(drop, 0, pathBuf, _countof(pathBuf)) > 0) {
                 UseSource(pathBuf);
                 ShowPage(NavPage::Project);
+                PromptAppIcon();
             }
             DragFinish(drop);
             return 0;
@@ -1705,6 +2092,30 @@ LRESULT BuilderWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
+        case WM_APP_SCAN_DONE: {
+            auto* res = reinterpret_cast<ScanResult*>(lParam);
+            if (res) {
+                OnScanDone(*res);
+                delete res;
+            }
+            return 0;
+        }
+
+        case WM_APP_ADB_DONE: {
+            testingAdb_ = false;
+            KillTimer(hwnd_, kTimerProgress);
+            if (wParam == 0) {
+                statusText_ = L"Installed on Android device";
+                detailText_ = L"APK installed cleanly via ADB.";
+            } else {
+                statusText_ = L"Device test not completed";
+                detailText_ = L"Connect a phone with USB debugging enabled or open the APK folder.";
+            }
+            Layout();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+
         case WM_APP_HERO_READY: {
             auto* buf = reinterpret_cast<HeroPixelBuffer*>(lParam);
             if (buf) {
@@ -1731,8 +2142,8 @@ LRESULT BuilderWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_CLOSE:
-            if (running_ || installing_) {
-                MessageBoxW(hwnd_, L"Keep this window open until the build or setup finishes.",
+            if (running_ || installing_ || scanning_ || testingAdb_) {
+                MessageBoxW(hwnd_, L"Keep this window open until the current operation finishes.",
                             L"Work in progress", MB_OK | MB_ICONINFORMATION);
                 return 0;
             }

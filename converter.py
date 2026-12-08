@@ -27,6 +27,7 @@ INPUT_DIR    = BASE_DIR / "input_project"
 BUILD_DIR    = BASE_DIR / "build" / "android_project"
 OUTPUT_DIR   = BASE_DIR / "output"
 LOG_DIR      = BASE_DIR / "logs"
+DEFAULT_ICON = BASE_DIR / "desktop_assets" / "default-app-icon.png"
 
 APP_NAME     = "MyWebApp"
 PACKAGE_NAME = "com.santhosh.generatedapp"
@@ -629,9 +630,15 @@ def gen_proguard() -> str:
 
 def gen_gradle_properties(low_memory: bool = False) -> str:
     memory = "1024m" if low_memory else "2048m"
-    workers = "org.gradle.workers.max=1\n" if low_memory else ""
+    extra_jvm = " -XX:MaxMetaspaceSize=384m" if low_memory else ""
+    workers = (
+        "org.gradle.workers.max=1\n"
+        "org.gradle.parallel=false\n"
+        "org.gradle.vfs.watch=false\n"
+        if low_memory else ""
+    )
     return (
-        f"org.gradle.jvmargs=-Xmx{memory} -Dfile.encoding=UTF-8\n"
+        f"org.gradle.jvmargs=-Xmx{memory}{extra_jvm} -Dfile.encoding=UTF-8\n"
         + workers +
         'android.useAndroidX=true\n'
         'android.enableJetifier=true\n'
@@ -1082,7 +1089,8 @@ def main(argv: list[str] | None = None) -> int:
         output = args.output.expanduser().resolve()
         if not args.project_only and (output.suffix.lower() != ".apk" or output.is_relative_to(BUILD_DIR)):
             raise ValueError("--output must be an .apk path outside the generated project.")
-        icon = validate_icon(args.icon) if args.icon else None
+        icon_source = args.icon or (DEFAULT_ICON if DEFAULT_ICON.is_file() else None)
+        icon = validate_icon(icon_source) if icon_source else None
         default_name = extract_title_from_html(web.root / web.entry) or APP_NAME
         audit = inspect_device_access(web)
         detected_permissions = frozenset(audit.keys() & DEVICE_PERMISSIONS.keys())

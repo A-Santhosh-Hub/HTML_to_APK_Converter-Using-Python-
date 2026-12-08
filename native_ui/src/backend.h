@@ -23,6 +23,19 @@ inline constexpr UINT WM_APP_BUILD_DONE = WM_APP + 102;
 inline constexpr UINT WM_APP_SETUP_LICENSE = WM_APP + 103;
 inline constexpr UINT WM_APP_SETUP_DONE = WM_APP + 104;
 inline constexpr UINT WM_APP_HERO_READY = WM_APP + 105;
+inline constexpr UINT WM_APP_SCAN_DONE = WM_APP + 106;
+inline constexpr UINT WM_APP_ADB_DONE = WM_APP + 107;
+
+struct HardwareProfile {
+    uint64_t totalRamMb = 0;
+    uint32_t cpuCores = 0;
+    bool lowSpec = true;
+};
+
+struct ScanResult {
+    std::wstring javaPath;
+    std::wstring sdkPath;
+};
 
 struct AdvancedOptions {
     std::wstring entry;
@@ -116,6 +129,19 @@ std::map<std::wstring, std::wstring> ReadPreferences();
 bool SavePreferences(const std::map<std::wstring, std::wstring>& prefs, std::wstring& errOut);
 
 DetectedTools DetectTools(const std::map<std::wstring, std::wstring>& prefs, const std::wstring& baseDir);
+HardwareProfile DetectHardwareProfile();
+void StartDeepToolScanThread(HWND notifyHwnd, const std::wstring& baseDir, const std::map<std::wstring, std::wstring>& prefs);
+bool SyncUserEnvironmentVariables(const std::wstring& javaHome, const std::wstring& androidSdk, std::wstring& errOut);
+bool AreUserEnvVarsSynced(const std::wstring& javaHome, const std::wstring& androidSdk);
+bool VerifyBuiltApk(const std::wstring& apkPath, std::wstring& summaryOut);
+std::wstring FindAdbExecutable(const std::wstring& sdkPath);
+void StartAdbInstallThread(HWND notifyHwnd, const std::wstring& adbPath, const std::wstring& apkPath);
+
+std::wstring IconCacheDir();
+bool ConvertAnyImageToAppIcon(const std::wstring& sourceImagePath,
+                              const std::wstring& outPng512Path,
+                              const std::wstring& outIcoPath,
+                              std::wstring& errOut);
 std::wstring ExtractHtmlTitle(const std::wstring& htmlPath);
 std::wstring Slugify(const std::wstring& text);
 std::wstring DefaultPackage(const std::wstring& appName);

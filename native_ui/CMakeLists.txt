@@ -34,6 +34,7 @@ target_link_libraries(HtmlToApkBuilder PRIVATE
     comdlg32
     shell32
     ole32
+    advapi32
     user32
     gdi32
 )

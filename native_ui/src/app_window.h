@@ -48,10 +48,19 @@ private:
     void SetTheme(ThemeMode mode);
     void PersistPreferences();
     void UseSource(const std::wstring& path);
+    void PromptAppIcon();
+    void RefreshIconPreview();
+    void ImportCustomIcon();
+    void ResetDefaultIcon();
     void UpdateSourceHint();
     void UpdateExportMode();
     void RefreshTools();
     void OfferSetup();
+    void PromptQuickSetup(bool buildAfterSetup);
+    void TriggerPcScan(bool buildAfterIfReady, bool offerQuickSetupIfMissing);
+    void OnScanDone(const ScanResult& res);
+    void EnsureEnvVarsSynced(bool announce);
+    void TestOnPhone();
     void RefreshHistory();
     void PreviewHistory(size_t index);
     void ShowLiveLog();
@@ -76,6 +85,8 @@ private:
     ThemeResources theme_;
     D2DBackbuffer backbuffer_;
     ID2D1Bitmap* heroBitmap_ = nullptr;
+    ID2D1Bitmap* iconPreviewBitmap_ = nullptr;
+    std::wstring iconPreviewLoadedPath_;
     HMODULE richEditLib_ = nullptr;
     HFONT editFont_ = nullptr;
     HFONT monoFont_ = nullptr;
@@ -94,8 +105,15 @@ private:
     bool acceptedLicense_ = false;
     bool running_ = false;
     bool installing_ = false;
+    bool scanning_ = false;
+    bool testingAdb_ = false;
+    bool autoBuildAfterSetup_ = false;
+    bool autoBuildAfterScan_ = false;
+    bool pendingOfferQuickSetup_ = false;
+    bool envVarsSynced_ = false;
     float progressPhase_ = 0.0f;
 
+    HardwareProfile hardware_;
     AdvancedOptions advanced_;
     DetectedTools detected_;
     SetupLicenseSession licenseSession_;
@@ -107,9 +125,14 @@ private:
     std::wstring logHint_ = L"Gradle and setup messages appear here.";
     std::wstring statusText_ = L"Ready to build";
     std::wstring detailText_ = L"Choose a website folder or a single HTML file.";
+    std::wstring defaultIconPath_;
+    std::wstring customIconLabel_;
+    std::wstring customIcoPath_;
     std::wstring lastLog_;
     std::wstring previewPath_;
     std::wstring lastOutput_;
+    std::wstring lastBuiltApk_;
+    std::wstring adbPath_;
     std::wstring historyInfo_ = L"Your build and setup logs will appear here.";
 
     std::deque<std::wstring> liveLog_;
@@ -155,6 +178,9 @@ private:
     D2D1_RECT_F rPackageBox_{};
     D2D1_RECT_F rVersionBox_{};
     D2D1_RECT_F rCodeBox_{};
+    D2D1_RECT_F rIconPreview_{};
+    D2D1_RECT_F rChooseIconBtn_{};
+    D2D1_RECT_F rDefaultIconBtn_{};
     D2D1_RECT_F rBuildTypeDrop_{};
     D2D1_RECT_F rAdvancedBtn_{};
     D2D1_RECT_F rOutputBox_{};
@@ -162,6 +188,11 @@ private:
     D2D1_RECT_F rBuildBtn_{};
 
     // Tools page rects
+    float yToolsSub_ = 0.0f;
+    float yToolsHint_ = 0.0f;
+    float yToolsEnv_ = 0.0f;
+    float yToolsDiv_ = 0.0f;
+    float yToolsAutoHdr_ = 0.0f;
     D2D1_RECT_F rJavaBox_{};
     D2D1_RECT_F rJavaBrowse_{};
     D2D1_RECT_F rSdkBox_{};
@@ -171,6 +202,7 @@ private:
     D2D1_RECT_F rReadLicense_{};
     D2D1_RECT_F rAcceptLicense_{};
     D2D1_RECT_F rDownloadTools_{};
+    D2D1_RECT_F rScanPc_{};
     D2D1_RECT_F rUsePaths_{};
 
     // History page rects
@@ -190,6 +222,7 @@ private:
     D2D1_RECT_F rReturnLive_{};
     D2D1_RECT_F rConsoleBox_{};
     D2D1_RECT_F rStatusCard_{};
+    D2D1_RECT_F rTestPhone_{};
     D2D1_RECT_F rOpenOutput_{};
     D2D1_RECT_F rProgressBar_{};
 

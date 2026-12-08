@@ -119,6 +119,7 @@ public:
 
     void ApplyWindowTitleBarTheme(HWND hwnd) const;
     ID2D1Bitmap* LoadBitmapFromFile(ID2D1RenderTarget* rt, const std::wstring& path, float maxHeightDip) const;
+    ID2D1Bitmap* LoadSquareBitmapFromFile(ID2D1RenderTarget* rt, const std::wstring& path, UINT targetPx) const;
 
     void DrawRoundedBox(ID2D1RenderTarget* rt, const D2D1_RECT_F& rect, float radius,
                         D2D1_COLOR_F fill, D2D1_COLOR_F stroke, float strokeWidth = 1.0f) const;

@@ -4,6 +4,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <wincodec.h>
 
 #include <algorithm>
 #include <cctype>
@@ -304,6 +305,74 @@ std::wstring FindJava(const std::wstring& managedRoot) {
         if (IsSupportedJdk(c)) return FullPathOf(c);
     }
     return L"";
+}
+
+std::vector<std::wstring> FixedDriveRoots() {
+    std::vector<std::wstring> drives;
+    DWORD mask = GetLogicalDrives();
+    for (int i = 0; i < 26; ++i) {
+        if (mask & (1u << i)) {
+            wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', L'\0'};
+            if (GetDriveTypeW(root) == DRIVE_FIXED) {
+                drives.emplace_back(root);
+            }
+        }
+    }
+    return drives;
+}
+
+bool ShouldSkipScanDir(const std::wstring& name) {
+    if (name.empty() || name == L"." || name == L".." || name[0] == L'$') return true;
+    std::wstring lower = LowerAscii(name);
+    return lower == L"windows" || lower == L"system volume information" ||
+           lower == L"recovery" || lower == L"perflogs" || lower == L"programdata" ||
+           lower == L"node_modules" || lower == L".git" || lower == L"winsxs";
+}
+
+bool SdkReady(const std::wstring& sdk);
+
+void DeepScanFolder(const std::wstring& root, int maxDepth, std::wstring& javaOut, std::wstring& sdkOut) {
+    if ((!javaOut.empty() && !sdkOut.empty()) || maxDepth < 0 || !DirExists(root)) return;
+
+    if (javaOut.empty() && IsSupportedJdk(root)) {
+        javaOut = FullPathOf(root);
+    }
+    if (sdkOut.empty() && SdkReady(root)) {
+        sdkOut = FullPathOf(root);
+    }
+    if ((!javaOut.empty() && !sdkOut.empty()) || maxDepth == 0) return;
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(JoinPath(root, L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (ShouldSkipScanDir(fd.cFileName)) continue;
+        DeepScanFolder(JoinPath(root, fd.cFileName), maxDepth - 1, javaOut, sdkOut);
+        if (!javaOut.empty() && !sdkOut.empty()) break;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+std::wstring ReadUserEnvVar(const wchar_t* name) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return L"";
+    }
+    DWORD type = 0;
+    DWORD bytes = 0;
+    std::wstring val;
+    if (RegQueryValueExW(key, name, nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
+        val.resize(bytes / sizeof(wchar_t));
+        if (RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<LPBYTE>(val.data()), &bytes) == ERROR_SUCCESS) {
+            while (!val.empty() && val.back() == L'\0') val.pop_back();
+        } else {
+            val.clear();
+        }
+    }
+    RegCloseKey(key);
+    return val;
 }
 
 bool SdkReady(const std::wstring& sdk) {
@@ -868,39 +937,234 @@ std::wstring FindPythonExecutable() {
     wchar_t buf[MAX_PATH]{};
     if (SearchPathW(nullptr, L"python.exe", nullptr, MAX_PATH, buf, nullptr) > 0) {
         std::wstring p(buf);
-        // Skip Windows Store alias stub if a real installation exists, though if Store stub is the only one check size.
-        if (LowerAscii(p).find(L"\\windowsapps\\python.exe") == std::wstring::npos || NonEmptyFileExists(p)) {
-            if (LowerAscii(p).find(L"\\windowsapps\\") == std::wstring::npos) return p;
-        }
+        if (LowerAscii(p).find(L"\\windowsapps\\") == std::wstring::npos) return p;
     }
+
+    auto scanPythonBase = [](const std::wstring& pyRoot) -> std::wstring {
+        if (!DirExists(pyRoot)) return L"";
+        std::vector<std::wstring> dirs;
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = FindFirstFileW(JoinPath(pyRoot, L"Python3*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    dirs.push_back(JoinPath(pyRoot, fd.cFileName));
+                }
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        std::sort(dirs.rbegin(), dirs.rend());
+        for (const auto& d : dirs) {
+            std::wstring exe = JoinPath(d, L"python.exe");
+            if (FileExists(exe)) return exe;
+        }
+        return L"";
+    };
 
     std::wstring localApp = GetEnvVar(L"LOCALAPPDATA");
     if (!localApp.empty()) {
-        std::wstring pyRoot = JoinPath(localApp, L"Programs\\Python");
-        if (DirExists(pyRoot)) {
-            std::vector<std::wstring> dirs;
-            WIN32_FIND_DATAW fd{};
-            HANDLE h = FindFirstFileW(JoinPath(pyRoot, L"Python3*").c_str(), &fd);
-            if (h != INVALID_HANDLE_VALUE) {
-                do {
-                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                        dirs.push_back(JoinPath(pyRoot, fd.cFileName));
-                    }
-                } while (FindNextFileW(h, &fd));
-                FindClose(h);
-            }
-            std::sort(dirs.rbegin(), dirs.rend());
-            for (const auto& d : dirs) {
-                std::wstring exe = JoinPath(d, L"python.exe");
-                if (FileExists(exe)) return exe;
-            }
-        }
+        std::wstring found = scanPythonBase(JoinPath(localApp, L"Programs\\Python"));
+        if (!found.empty()) return found;
+    }
+    std::wstring pf = GetEnvVar(L"ProgramFiles");
+    if (!pf.empty()) {
+        std::wstring found = scanPythonBase(pf);
+        if (!found.empty()) return found;
+    }
+    for (const auto& drive : FixedDriveRoots()) {
+        std::wstring found = scanPythonBase(drive);
+        if (!found.empty()) return found;
     }
 
     if (SearchPathW(nullptr, L"py.exe", nullptr, MAX_PATH, buf, nullptr) > 0) {
         return buf;
     }
     return L"";
+}
+
+HardwareProfile DetectHardwareProfile() {
+    HardwareProfile hp{};
+    MEMORYSTATUSEX mem{};
+    mem.dwLength = sizeof(mem);
+    if (GlobalMemoryStatusEx(&mem)) {
+        hp.totalRamMb = mem.ullTotalPhys / (1024ULL * 1024ULL);
+    }
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    hp.cpuCores = si.dwNumberOfProcessors;
+    hp.lowSpec = (hp.totalRamMb > 0 && hp.totalRamMb <= 8500) || (hp.cpuCores > 0 && hp.cpuCores <= 4);
+    return hp;
+}
+
+void StartDeepToolScanThread(HWND notifyHwnd, const std::wstring& baseDir,
+                             const std::map<std::wstring, std::wstring>& prefs) {
+    std::thread([notifyHwnd, baseDir, prefs]() {
+        DetectedTools quick = DetectTools(prefs, baseDir);
+        auto* res = new ScanResult{quick.javaPath, quick.sdkPath};
+
+        if (res->javaPath.empty() || res->sdkPath.empty()) {
+            std::vector<std::wstring> priorityDirs;
+            for (const auto& drive : FixedDriveRoots()) {
+                for (const wchar_t* sub : {
+                    L"Android\\Sdk", L"Android\\android-sdk", L"AndroidSDK", L"android-sdk",
+                    L"Sdk", L"SDK", L"Dev\\Android\\Sdk", L"Tools\\Android\\Sdk",
+                    L"Java", L"JDK", L"Android\\Android Studio\\jbr"
+                }) {
+                    priorityDirs.push_back(JoinPath(drive, sub));
+                }
+            }
+            std::wstring profile = GetEnvVar(L"USERPROFILE");
+            if (!profile.empty()) {
+                priorityDirs.push_back(JoinPath(profile, L"Downloads"));
+                priorityDirs.push_back(JoinPath(profile, L"Desktop"));
+                priorityDirs.push_back(JoinPath(profile, L"Documents"));
+            }
+            for (const auto& dir : priorityDirs) {
+                DeepScanFolder(dir, 2, res->javaPath, res->sdkPath);
+                if (!res->javaPath.empty() && !res->sdkPath.empty()) break;
+            }
+        }
+
+        if (res->javaPath.empty() || res->sdkPath.empty()) {
+            for (const auto& drive : FixedDriveRoots()) {
+                DeepScanFolder(drive, 2, res->javaPath, res->sdkPath);
+                if (!res->javaPath.empty() && !res->sdkPath.empty()) break;
+            }
+        }
+
+        if (!PostMessageW(notifyHwnd, WM_APP_SCAN_DONE, 0, reinterpret_cast<LPARAM>(res))) {
+            delete res;
+        }
+    }).detach();
+}
+
+bool SyncUserEnvironmentVariables(const std::wstring& javaHome, const std::wstring& androidSdk, std::wstring& errOut) {
+    HKEY key = nullptr;
+    LONG rc = RegCreateKeyExW(HKEY_CURRENT_USER, L"Environment", 0, nullptr, 0,
+                              KEY_SET_VALUE | KEY_QUERY_VALUE, nullptr, &key, nullptr);
+    if (rc != ERROR_SUCCESS) {
+        errOut = L"Could not open user Environment registry key.";
+        return false;
+    }
+
+    auto setVar = [&](const wchar_t* name, const std::wstring& val) -> bool {
+        if (val.empty()) return true;
+        DWORD bytes = static_cast<DWORD>((val.size() + 1) * sizeof(wchar_t));
+        if (RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(val.c_str()), bytes) != ERROR_SUCCESS) {
+            return false;
+        }
+        SetEnvironmentVariableW(name, val.c_str());
+        return true;
+    };
+
+    bool ok = setVar(L"JAVA_HOME", javaHome) &&
+              setVar(L"ANDROID_HOME", androidSdk) &&
+              setVar(L"ANDROID_SDK_ROOT", androidSdk);
+    RegCloseKey(key);
+    if (!ok) {
+        errOut = L"Could not save one or more environment variables.";
+        return false;
+    }
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                        reinterpret_cast<LPARAM>(L"Environment"), SMTO_ABORTIFHUNG, 1000, nullptr);
+    return true;
+}
+
+bool AreUserEnvVarsSynced(const std::wstring& javaHome, const std::wstring& androidSdk) {
+    if (javaHome.empty() || androidSdk.empty()) return false;
+    std::wstring curJava = ReadUserEnvVar(L"JAVA_HOME");
+    std::wstring curSdk = ReadUserEnvVar(L"ANDROID_HOME");
+    return _wcsicmp(curJava.c_str(), javaHome.c_str()) == 0 &&
+           _wcsicmp(curSdk.c_str(), androidSdk.c_str()) == 0;
+}
+
+bool VerifyBuiltApk(const std::wstring& apkPath, std::wstring& summaryOut) {
+    uint64_t total = 0;
+    std::string head = ReadBytesPrefix(apkPath, 4, total, false);
+    if (total < 1024 || head.size() < 4 || head[0] != 'P' || head[1] != 'K') {
+        summaryOut = L"APK verification failed: output is missing or not a valid APK archive.";
+        return false;
+    }
+    // Check central directory / tail (last 512 KB) for AndroidManifest.xml and classes.dex.
+    std::string tail = ReadBytesPrefix(apkPath, 512 * 1024, total, true);
+    bool hasManifest = (tail.find("AndroidManifest.xml") != std::string::npos);
+    bool hasDex = (tail.find("classes.dex") != std::string::npos);
+    bool hasRes = (tail.find("resources.arsc") != std::string::npos);
+    double mb = static_cast<double>(total) / (1024.0 * 1024.0);
+    wchar_t buf[160]{};
+    if (hasManifest && hasDex && hasRes) {
+        swprintf_s(buf, L"Verified APK integrity (%.2f MB: manifest, DEX, resources OK).", mb);
+        summaryOut = buf;
+        return true;
+    }
+    swprintf_s(buf, L"APK archive built (%.2f MB).", mb);
+    summaryOut = buf;
+    return true;
+}
+
+std::wstring FindAdbExecutable(const std::wstring& sdkPath) {
+    if (!sdkPath.empty()) {
+        std::wstring candidate = JoinPath(sdkPath, L"platform-tools\\adb.exe");
+        if (FileExists(candidate)) return candidate;
+    }
+    wchar_t buf[MAX_PATH]{};
+    if (SearchPathW(nullptr, L"adb.exe", nullptr, MAX_PATH, buf, nullptr) > 0) {
+        return buf;
+    }
+    return L"";
+}
+
+void StartAdbInstallThread(HWND notifyHwnd, const std::wstring& adbPath, const std::wstring& apkPath) {
+    std::thread([notifyHwnd, adbPath, apkPath]() {
+        auto runAdb = [&](const std::wstring& cmdArgs, std::string& outText) -> int {
+            std::wstring cmd = QuoteArg(adbPath) + L" " + cmdArgs;
+            SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+            HANDLE hRead = nullptr, hWrite = nullptr;
+            if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return -1;
+            SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdOutput = hWrite;
+            si.hStdError = hWrite;
+            PROCESS_INFORMATION pi{};
+            if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
+                                CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                CloseHandle(hWrite);
+                CloseHandle(hRead);
+                return -1;
+            }
+            CloseHandle(hWrite);
+            char buf[2048];
+            DWORD br = 0;
+            while (ReadFile(hRead, buf, sizeof(buf), &br, nullptr) && br > 0) {
+                outText.append(buf, br);
+            }
+            CloseHandle(hRead);
+            WaitForSingleObject(pi.hProcess, 60000);
+            DWORD code = 1;
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return static_cast<int>(code);
+        };
+
+        std::string devOut;
+        int devCode = runAdb(L"devices", devOut);
+        if (devCode != 0 || devOut.find("\tdevice") == std::string::npos) {
+            PostOwnedString(notifyHwnd, WM_APP_LOG_LINE,
+                            L"[ERROR] No USB-debugging Android phone detected by ADB. Connect a phone with USB debugging enabled and retry.\n");
+            PostMessageW(notifyHwnd, WM_APP_ADB_DONE, 1, 0);
+            return;
+        }
+        PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, L"Installing APK to connected Android device...\n");
+        std::string instOut;
+        int instCode = runAdb(L"install -r " + QuoteArg(apkPath), instOut);
+        if (!instOut.empty()) {
+            PostOwnedString(notifyHwnd, WM_APP_LOG_LINE, Utf8ToWide(instOut) + L"\n");
+        }
+        PostMessageW(notifyHwnd, WM_APP_ADB_DONE, instCode == 0 ? 0 : 1, 0);
+    }).detach();
 }
 
 void StartBuildThread(HWND notifyHwnd, const BuildRequest& req) {
@@ -1302,6 +1566,186 @@ bool CopyTextToClipboard(HWND owner, const std::wstring& text) {
     }
     CloseClipboard();
     return true;
+}
+
+std::wstring IconCacheDir() {
+    std::wstring base = GetEnvVar(L"LOCALAPPDATA");
+    if (base.empty()) base = JoinPath(GetEnvVar(L"USERPROFILE"), L".config");
+    return JoinPath(JoinPath(base, L"HtmlToApkBuilder"), L"icons");
+}
+
+namespace {
+
+bool RenderWicSquareCanvas(IWICImagingFactory* wic, IWICBitmapSource* source, UINT srcW, UINT srcH,
+                           UINT targetSize, std::vector<uint8_t>& outPbgra) {
+    if (!wic || !source || srcW == 0 || srcH == 0 || targetSize == 0) return false;
+    double scale = std::min(static_cast<double>(targetSize) / srcW,
+                            static_cast<double>(targetSize) / srcH);
+    UINT scaledW = std::max<UINT>(1, static_cast<UINT>(srcW * scale + 0.5));
+    UINT scaledH = std::max<UINT>(1, static_cast<UINT>(srcH * scale + 0.5));
+    scaledW = std::min(scaledW, targetSize);
+    scaledH = std::min(scaledH, targetSize);
+
+    IWICBitmapScaler* scaler = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    bool ok = false;
+
+    if (SUCCEEDED(wic->CreateBitmapScaler(&scaler)) &&
+        SUCCEEDED(scaler->Initialize(source, scaledW, scaledH, WICBitmapInterpolationModeFant)) &&
+        SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+        SUCCEEDED(conv->Initialize(scaler, GUID_WICPixelFormat32bppPBGRA,
+                                   WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+        std::vector<uint8_t> scaled(static_cast<size_t>(scaledW) * scaledH * 4);
+        if (SUCCEEDED(conv->CopyPixels(nullptr, scaledW * 4, static_cast<UINT>(scaled.size()), scaled.data()))) {
+            outPbgra.assign(static_cast<size_t>(targetSize) * targetSize * 4, 0);
+            UINT ox = (targetSize - scaledW) / 2;
+            UINT oy = (targetSize - scaledH) / 2;
+            for (UINT y = 0; y < scaledH; ++y) {
+                memcpy(&outPbgra[(static_cast<size_t>(oy + y) * targetSize + ox) * 4],
+                       &scaled[static_cast<size_t>(y) * scaledW * 4],
+                       static_cast<size_t>(scaledW) * 4);
+            }
+            ok = true;
+        }
+    }
+
+    if (conv) conv->Release();
+    if (scaler) scaler->Release();
+    return ok;
+}
+
+bool EncodePbgraToPngBytes(IWICImagingFactory* wic, UINT size, const std::vector<uint8_t>& pbgra,
+                           std::vector<uint8_t>& pngOut) {
+    IStream* memStream = nullptr;
+    IWICBitmapEncoder* encoder = nullptr;
+    IWICBitmapFrameEncode* frameEnc = nullptr;
+    IPropertyBag2* props = nullptr;
+    bool ok = false;
+
+    if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &memStream)) &&
+        SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+        SUCCEEDED(encoder->Initialize(memStream, WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(encoder->CreateNewFrame(&frameEnc, &props)) &&
+        SUCCEEDED(frameEnc->Initialize(props)) &&
+        SUCCEEDED(frameEnc->SetSize(size, size))) {
+        WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppPBGRA;
+        if (SUCCEEDED(frameEnc->SetPixelFormat(&fmt)) &&
+            SUCCEEDED(frameEnc->WritePixels(size, size * 4, static_cast<UINT>(pbgra.size()),
+                                            const_cast<BYTE*>(pbgra.data()))) &&
+            SUCCEEDED(frameEnc->Commit()) &&
+            SUCCEEDED(encoder->Commit())) {
+            STATSTG st{};
+            if (SUCCEEDED(memStream->Stat(&st, STATFLAG_NONAME)) && st.cbSize.QuadPart > 0) {
+                LARGE_INTEGER zero{};
+                memStream->Seek(zero, STREAM_SEEK_SET, nullptr);
+                pngOut.resize(static_cast<size_t>(st.cbSize.QuadPart));
+                ULONG readBytes = 0;
+                if (SUCCEEDED(memStream->Read(pngOut.data(), static_cast<ULONG>(pngOut.size()), &readBytes))) {
+                    pngOut.resize(readBytes);
+                    ok = !pngOut.empty();
+                }
+            }
+        }
+    }
+
+    if (props) props->Release();
+    if (frameEnc) frameEnc->Release();
+    if (encoder) encoder->Release();
+    if (memStream) memStream->Release();
+    return ok;
+}
+
+} // namespace
+
+bool ConvertAnyImageToAppIcon(const std::wstring& sourceImagePath,
+                              const std::wstring& outPng512Path,
+                              const std::wstring& outIcoPath,
+                              std::wstring& errOut) {
+    if (!FileExists(sourceImagePath)) {
+        errOut = L"Selected image file was not found.";
+        return false;
+    }
+
+    IWICImagingFactory* wic = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
+        errOut = L"Could not initialize Windows Imaging Component.";
+        return false;
+    }
+
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    bool ok = false;
+
+    if (SUCCEEDED(wic->CreateDecoderFromFilename(sourceImagePath.c_str(), nullptr, GENERIC_READ,
+                                                 WICDecodeMetadataCacheOnLoad, &decoder)) &&
+        SUCCEEDED(decoder->GetFrame(0, &frame))) {
+        UINT w = 0, h = 0;
+        frame->GetSize(&w, &h);
+        std::vector<uint8_t> pbgra512;
+        std::vector<uint8_t> png512;
+        if (w > 0 && h > 0 &&
+            RenderWicSquareCanvas(wic, frame, w, h, 512, pbgra512) &&
+            EncodePbgraToPngBytes(wic, 512, pbgra512, png512)) {
+
+            EnsureDirectoryTree(ParentDir(outPng512Path));
+            std::ofstream pngFile(outPng512Path, std::ios::binary | std::ios::out);
+            if (pngFile.is_open()) {
+                pngFile.write(reinterpret_cast<const char*>(png512.data()), static_cast<std::streamsize>(png512.size()));
+                pngFile.close();
+                ok = true;
+            } else {
+                errOut = L"Could not write converted PNG icon.";
+            }
+
+            if (ok && !outIcoPath.empty()) {
+                const UINT icoSizes[4] = {16, 32, 48, 256};
+                std::vector<std::vector<uint8_t>> icoPngs(4);
+                bool icoOk = true;
+                for (int i = 0; i < 4; ++i) {
+                    std::vector<uint8_t> pbgra;
+                    if (!RenderWicSquareCanvas(wic, frame, w, h, icoSizes[i], pbgra) ||
+                        !EncodePbgraToPngBytes(wic, icoSizes[i], pbgra, icoPngs[i])) {
+                        icoOk = false;
+                        break;
+                    }
+                }
+                if (icoOk) {
+                    EnsureDirectoryTree(ParentDir(outIcoPath));
+                    std::ofstream icoFile(outIcoPath, std::ios::binary | std::ios::out);
+                    if (icoFile.is_open()) {
+                        uint16_t hdr[3] = {0, 1, 4};
+                        icoFile.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+                        uint32_t offset = 6 + 16 * 4;
+                        for (int i = 0; i < 4; ++i) {
+                            uint8_t entry[16]{};
+                            entry[0] = (icoSizes[i] == 256) ? 0 : static_cast<uint8_t>(icoSizes[i]);
+                            entry[1] = entry[0];
+                            entry[4] = 1; // color planes
+                            entry[6] = 32; // bpp
+                            uint32_t sz = static_cast<uint32_t>(icoPngs[i].size());
+                            memcpy(&entry[8], &sz, 4);
+                            memcpy(&entry[12], &offset, 4);
+                            icoFile.write(reinterpret_cast<const char*>(entry), 16);
+                            offset += sz;
+                        }
+                        for (int i = 0; i < 4; ++i) {
+                            icoFile.write(reinterpret_cast<const char*>(icoPngs[i].data()),
+                                          static_cast<std::streamsize>(icoPngs[i].size()));
+                        }
+                    }
+                }
+            }
+        } else {
+            errOut = L"Could not decode or convert the selected image.";
+        }
+    } else {
+        errOut = L"Unsupported or unreadable image format.";
+    }
+
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    wic->Release();
+    return ok;
 }
 
 } // namespace san
